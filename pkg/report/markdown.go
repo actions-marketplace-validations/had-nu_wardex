@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/utils"
 )
 
 func generateMarkdown(report model.GapReport, outFile string, limit int) error { // nolint:errcheck
@@ -17,11 +17,7 @@ func generateMarkdown(report model.GapReport, outFile string, limit int) error {
 	if outFile == "stdout" || outFile == "" {
 		f = os.Stdout
 	} else {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-		safePathStr, err := utils.SafePath(cwd, outFile)
+		safePathStr, err := cli.SafeOutputPath(outFile)
 		if err != nil {
 			return err
 		}
@@ -34,9 +30,9 @@ func generateMarkdown(report model.GapReport, outFile string, limit int) error {
 
 	// Simplify Markdown generation manually since lipgloss is for terminal ANSI colors
 
-	_, _ = fmt.Fprintf(f, "# ISO 27001:2022 — Compliance & Release Gate Report\n")                    // nolint:errcheck
+	_, _ = fmt.Fprintf(f, "# ISO 27001:2022 — Compliance & Release Gate Report\n")                           // nolint:errcheck
 	_, _ = fmt.Fprintf(f, "**Generated:** %s\n\n", report.Summary.GeneratedAt.Format("2006-01-02 15:04:05")) // nolint:errcheck
-	_, _ = fmt.Fprintf(f, "---\n\n## Executive Summary\n\n")                                                  // nolint:errcheck
+	_, _ = fmt.Fprintf(f, "---\n\n## Executive Summary\n\n")                                                 // nolint:errcheck
 
 	_, _ = fmt.Fprintf(f, "| Metric | Value |\n|---|---|\n")
 	_, _ = fmt.Fprintf(f, "| Global Compliance Coverage | %.1f%% |\n", report.Summary.GlobalCoverage)
@@ -55,10 +51,11 @@ func generateMarkdown(report model.GapReport, outFile string, limit int) error {
 	if report.Gate != nil {
 		icon := "[OK] ALLOW"
 		switch report.Gate.OverallDecision {
-		case "block":
+		case model.DecisionBlock:
 			icon = "[X] BLOCK"
-		case "warn":
+		case model.DecisionWarn:
 			icon = "[!] WARN"
+		case model.DecisionAllow:
 		}
 		_, _ = fmt.Fprintf(f, "| Release Gate Decision | %s |\n", icon)
 		_, _ = fmt.Fprintf(f, "| Gate Maturity Level | %d / 5 |\n", report.Gate.GateMaturityLevel)
@@ -104,10 +101,11 @@ func generateMarkdown(report model.GapReport, outFile string, limit int) error {
 		for _, dec := range report.Gate.Decisions {
 			icon := "[OK] ALLOW"
 			switch dec.Decision {
-			case "block":
+			case model.DecisionBlock:
 				icon = "[X] BLOCK"
-			case "warn":
+			case model.DecisionWarn:
 				icon = "[!] WARN"
+			case model.DecisionAllow:
 			}
 			_, _ = fmt.Fprintf(f, "| %s | %.1f | %.2f | **%.1f** | %s |\n",
 				dec.Vulnerability.CVEID, dec.Breakdown.CVSSBase, dec.Breakdown.EPSSFactor, dec.ReleaseRisk, icon)

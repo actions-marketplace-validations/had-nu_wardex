@@ -7,23 +7,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/utils"
 	"gopkg.in/yaml.v3"
 )
 
 // LoadAssets loads asset definitions from a YAML or JSON file.
 func LoadAssets(path string) ([]model.Asset, error) {
-	cwd, _ := os.Getwd()
-	safePathStr, err := utils.SafePath(cwd, path)
-	if err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(safePathStr) // #nosec G304
+	data, err := cli.SafeReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading asset file: %w", err)
 	}

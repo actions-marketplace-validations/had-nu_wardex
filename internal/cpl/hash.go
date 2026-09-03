@@ -2,11 +2,11 @@ package cpl
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"github.com/had-nu/wardex/v2/pkg/cli"
 )
 
 type Algorithm int
@@ -50,15 +50,7 @@ func ParseAlgorithmPrefix(hash string) (Algorithm, error) {
 }
 
 func canonicalConfig(raw []byte) ([]byte, error) {
-	var data any
-	if err := yaml.Unmarshal(raw, &data); err != nil {
-		return nil, fmt.Errorf("canonical: parse: %w", err)
-	}
-	out, err := json.Marshal(data)
-	if err != nil {
-		return nil, fmt.Errorf("canonical: marshal: %w", err)
-	}
-	return out, nil
+	return canonicalConfigCBOR(raw)
 }
 
 func ComputeConfigHash(raw []byte, algo Algorithm) (string, error) {
@@ -76,4 +68,19 @@ func ComputeConfigHash(raw []byte, algo Algorithm) (string, error) {
 	default:
 		return "", fmt.Errorf("cpl: unsupported algorithm %v", algo)
 	}
+}
+
+// ConfigHash loads a configuration file from disk and computes its canonical
+// SHA-256 hash. A missing file yields an empty hash with a nil error
+// (unsealed/absent configuration). Any other read failure is returned wrapped.
+func ConfigHash(configPath string) (string, error) {
+	data, err := cli.SafeReadFile(configPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil // Sem config file, hash vazio
+		}
+		return "", fmt.Errorf("reading config file for audit: %w", err)
+	}
+
+	return ComputeConfigHash(data, AlgoSHA256)
 }

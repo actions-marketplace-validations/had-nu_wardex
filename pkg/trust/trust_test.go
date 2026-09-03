@@ -4,6 +4,7 @@
 package trust_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,6 +154,7 @@ func TestStoreLifecycle(t *testing.T) {
 
 func TestConfigSeal(t *testing.T) {
 	tmp := t.TempDir()
+	t.Chdir(tmp)
 	adminKeyPath := filepath.Join(tmp, "admin.wex")
 	storePath := filepath.Join(tmp, "wardex-trust.yaml")
 	draftPath := filepath.Join(tmp, "draft.yaml")
@@ -170,7 +172,7 @@ release_gate:
 	os.WriteFile(draftPath, []byte(draftYAML), 0644)
 
 	// Seal
-	err := trust.SealConfig(adminKeyPath, draftPath, wexPath, storePath)
+	err := trust.SealConfig(context.Background(), adminKeyPath, draftPath, wexPath, storePath)
 	if err != nil {
 		t.Fatalf("SealConfig failed: %v", err)
 	}
@@ -181,7 +183,7 @@ release_gate:
 		t.Fatalf("LoadWexState failed: %v", err)
 	}
 	store, storeRaw, _ := trust.LoadStore(storePath)
-	
+
 	if err := trust.VerifySeal(state, store, storeRaw); err != nil {
 		t.Errorf("VerifySeal failed: %v", err)
 	}

@@ -4,6 +4,7 @@
 package epss
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/had-nu/wardex/v2/pkg/ui"
+)
+
+const maxEPSSResponseSize = 1 << 20 // 1 MiB
+
+// Overridable in tests.
+var (
+	firstAPIURL = "https://api.first.org/data/v1/epss"
+	httpClient  = &http.Client{Timeout: 10 * time.Second}
 )
 
 // FirstAPIResponse models the structured response from api.first.org/data/v1/epss
@@ -36,8 +47,9 @@ type Data struct {
 
 // FetchScores queries the FIRST.org API for a list of CVE IDs and parses
 // the returned EPSS probabilities. It batches requests natively (the API allows
-// comma-separated CVEs). Malformed/out-of-range scores are logged to logw when non-nil.
-func FetchScores(cves []string, logw io.Writer) (map[string]float64, map[string]string, error) {
+// comma-separated CVEs). ctx cancels the underlying HTTP requests.
+// Malformed/out-of-range scores are logged via the structured logger.
+func FetchScores(ctx context.Context, cves []string) (map[string]float64, map[string]string, error) {
 	if len(cves) == 0 {
 		return nil, nil, nil // Nothing to fetch
 	}
@@ -47,19 +59,14 @@ func FetchScores(cves []string, logw io.Writer) (map[string]float64, map[string]
 	chunkSize := 50 // FIRST API accepts multiple CVEs, let's chunk to avoid URI limits
 	var skippedMalformed, skippedOutOfRange int
 
-	client := &http.Client{Timeout: 10 * time.Second}
-
 	for i := 0; i < len(cves); i += chunkSize {
-		end := i + chunkSize
-		if end > len(cves) {
-			end = len(cves)
-		}
+		end := min(i+chunkSize, len(cves))
 
 		chunk := cves[i:end]
 		query := strings.Join(chunk, ",")
-		url := fmt.Sprintf("https://api.first.org/data/v1/epss?cve=%s", query)
+		url := fmt.Sprintf("%s?cve=%s", firstAPIURL, query)
 
-		req, err := http.NewRequest("GET", url, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed creating EPSS request: %w", err)
 		}
@@ -67,7 +74,7 @@ func FetchScores(cves []string, logw io.Writer) (map[string]float64, map[string]
 		// User-Agent is good practice for public APIs
 		req.Header.Set("User-Agent", "Wardex/2.1.2 (+https://github.com/had-nu/wardex)")
 
-		resp, err := client.Do(req)
+		resp, err := httpClient.Do(req)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed executing EPSS request: %w", err)
 		}
@@ -85,7 +92,9 @@ func FetchScores(cves []string, logw io.Writer) (map[string]float64, map[string]
 		}
 
 		var apiResp FirstAPIResponse
-		if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
+		decoder := json.NewDecoder(io.LimitReader(resp.Body, maxEPSSResponseSize))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&apiResp); err != nil {
 			return nil, nil, fmt.Errorf("failed decoding EPSS JSON response: %w", err)
 		}
 
@@ -111,13 +120,11 @@ func FetchScores(cves []string, logw io.Writer) (map[string]float64, map[string]
 		}
 	}
 
-	if logw != nil {
-		if skippedMalformed > 0 {
-			fmt.Fprintf(logw, "[WARN] %d EPSS scores skipped — malformed float values (will default to worst-case 1.0)\n", skippedMalformed)
-		}
-		if skippedOutOfRange > 0 {
-			fmt.Fprintf(logw, "[WARN] %d EPSS scores skipped — out of range [0.0, 1.0] (will default to worst-case 1.0)\n", skippedOutOfRange)
-		}
+	if skippedMalformed > 0 {
+		ui.Warnf("%d EPSS scores skipped — malformed float values (will default to worst-case 1.0)", skippedMalformed)
+	}
+	if skippedOutOfRange > 0 {
+		ui.Warnf("%d EPSS scores skipped — out of range [0.0, 1.0] (will default to worst-case 1.0)", skippedOutOfRange)
 	}
 
 	return scores, provenance, nil

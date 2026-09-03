@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/had-nu/wardex/v2/pkg/cli"
+	"github.com/had-nu/wardex/v2/pkg/ui"
 	"gopkg.in/yaml.v3"
 )
 
@@ -43,7 +45,6 @@ func InitStore(keyPath, actor, name, outPath string) error {
 		AddedBy: "bootstrap",
 	}
 
-	// Sign the entry
 	entryMsg := canonicalKeyEntryMessage(&entry)
 	entry.AddedSig = Sign(priv, entryMsg)
 
@@ -54,7 +55,6 @@ func InitStore(keyPath, actor, name, outPath string) error {
 		Keys:      []KeyEntry{entry},
 	}
 
-	// Compute root signature
 	store.RootSig = computeRootSig(store, priv)
 
 	return saveStore(outPath, store)
@@ -77,7 +77,6 @@ func AddKey(storePath, keyPath, pubkeyPath string, role Role, actor, name string
 		return fmt.Errorf("trust add: %w", err)
 	}
 
-	// Verify signer is an active admin
 	signerEntry, err := findKeyByPublicKey(store, priv.Public().(ed25519.PublicKey))
 	if err != nil {
 		return fmt.Errorf("trust add: signer key not found in trust store: %w", err)
@@ -87,7 +86,6 @@ func AddKey(storePath, keyPath, pubkeyPath string, role Role, actor, name string
 			signerEntry.ID, signerEntry.Actor, signerEntry.Role, RoleAdmin)
 	}
 
-	// Check duplicate actor
 	for _, k := range store.Keys {
 		if k.Actor == actor && !isRevoked(store, k.ID) {
 			return fmt.Errorf("trust add: %s already has an active entry (%s).\n"+
@@ -95,7 +93,6 @@ func AddKey(storePath, keyPath, pubkeyPath string, role Role, actor, name string
 		}
 	}
 
-	// Load new public key
 	newPub, err := LoadPublicKeyFile(pubkeyPath)
 	if err != nil {
 		return fmt.Errorf("trust add: %w", err)
@@ -139,7 +136,6 @@ func RevokeKey(storePath, keyPath, keyID, reason string) error {
 		return fmt.Errorf("trust revoke: %w", err)
 	}
 
-	// Verify signer is an active admin
 	signerEntry, err := findKeyByPublicKey(store, priv.Public().(ed25519.PublicKey))
 	if err != nil {
 		return fmt.Errorf("trust revoke: signer key not found in trust store: %w", err)
@@ -149,7 +145,6 @@ func RevokeKey(storePath, keyPath, keyID, reason string) error {
 			signerEntry.ID, signerEntry.Actor, signerEntry.Role, RoleAdmin)
 	}
 
-	// Verify the target key exists
 	found := false
 	for _, k := range store.Keys {
 		if k.ID == keyID {
@@ -161,7 +156,6 @@ func RevokeKey(storePath, keyPath, keyID, reason string) error {
 		return fmt.Errorf("trust revoke: key %q not found in trust store", keyID)
 	}
 
-	// Check if already revoked
 	if isRevoked(store, keyID) {
 		return fmt.Errorf("trust revoke: key %q is already revoked", keyID)
 	}
@@ -185,7 +179,7 @@ func RevokeKey(storePath, keyPath, keyID, reason string) error {
 // LoadStore reads and parses a wardex-trust.yaml file.
 // Returns the parsed store and the raw bytes (needed for TrustStoreSig verification).
 func LoadStore(path string) (*TrustStore, []byte, error) {
-	data, err := os.ReadFile(path) // #nosec G304
+	data, err := cli.ReadFile(path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("trust store: read %q: %w", path, err)
 	}
@@ -213,7 +207,67 @@ func LoadStoreFromBytes(data []byte) (*TrustStore, error) {
 
 // VerifyRootSig verifies the root signature of a trust store.
 // It finds the admin key that created the signature and validates it.
+// Also verifies each KeyEntry.AddedSig and Revocation.Sig.
 func VerifyRootSig(store *TrustStore) error {
+	// Verify each KeyEntry.AddedSig
+	for _, k := range store.Keys {
+		if k.AddedSig == "" {
+			return fmt.Errorf("trust store: key %q missing AddedSig", k.ID)
+		}
+		// Find the key that signed this entry (AddedBy)
+		var signerPub ed25519.PublicKey
+		var signerFound bool
+		for _, s := range store.Keys {
+			if s.Actor == k.AddedBy || (k.AddedBy == "bootstrap" && s.Role == RoleAdmin) {
+				pub, err := DecodePublicKey(s.PubKey)
+				if err != nil {
+					continue
+				}
+				signerPub = pub
+				signerFound = true
+				break
+			}
+		}
+		if !signerFound {
+			return fmt.Errorf("trust store: key %q AddedBy %q not found in store", k.ID, k.AddedBy)
+		}
+		// Verify the AddedSig
+		entryMsg := canonicalKeyEntryMessage(&k)
+		if err := Verify(signerPub, entryMsg, k.AddedSig); err != nil {
+			return fmt.Errorf("trust store: key %q AddedSig invalid: %w", k.ID, err)
+		}
+	}
+
+	// Verify each Revocation.Sig
+	for _, r := range store.Revocations {
+		if r.Sig == "" {
+			return fmt.Errorf("trust store: revocation for key %q missing Sig", r.KeyID)
+		}
+		// Find the key that signed this revocation (RevokedBy)
+		var signerPub ed25519.PublicKey
+		var signerFound bool
+		for _, s := range store.Keys {
+			if s.Actor == r.RevokedBy && s.Role == RoleAdmin {
+				pub, err := DecodePublicKey(s.PubKey)
+				if err != nil {
+					continue
+				}
+				signerPub = pub
+				signerFound = true
+				break
+			}
+		}
+		if !signerFound {
+			return fmt.Errorf("trust store: revocation for key %q RevokedBy %q not found or not admin", r.KeyID, r.RevokedBy)
+		}
+		// Verify the Revocation.Sig
+		revMsg := canonicalRevocationMessage(&r)
+		if err := Verify(signerPub, revMsg, r.Sig); err != nil {
+			return fmt.Errorf("trust store: revocation for key %q Sig invalid: %w", r.KeyID, err)
+		}
+	}
+
+	// Verify RootSig (covers all AddedSig and Revocation.Sig)
 	rootMsg := rootSigMessage(store)
 
 	// Try each admin key to find the one that signed
@@ -223,7 +277,7 @@ func VerifyRootSig(store *TrustStore) error {
 		}
 		pub, err := DecodePublicKey(k.PubKey)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "[WARN] Admin key %s failed to decode — skipped in root verification\n", k.ID)
+			ui.Warnf("Admin key %s failed to decode — skipped in root verification", k.ID)
 			continue
 		}
 		if err := Verify(pub, rootMsg, store.RootSig); err == nil {
@@ -255,6 +309,7 @@ func SHA256Sum(data []byte) string {
 
 // --- Internal helpers ---
 
+// isRevoked checks if a specific key is revoked.
 func isRevoked(store *TrustStore, keyID string) bool {
 	for _, r := range store.Revocations {
 		if r.KeyID == keyID {
@@ -262,6 +317,31 @@ func isRevoked(store *TrustStore, keyID string) bool {
 		}
 	}
 	return false
+}
+
+// RevokedKeySet returns a map of revoked key IDs for O(1) lookup.
+func RevokedKeySet(store *TrustStore) map[string]bool {
+	revoked := make(map[string]bool, len(store.Revocations))
+	for _, r := range store.Revocations {
+		revoked[r.KeyID] = true
+	}
+	return revoked
+}
+
+// KeyStats returns the count of active keys, revoked keys, and the admin key ID.
+func KeyStats(store *TrustStore) (active, revoked int, adminID string) {
+	revokedSet := RevokedKeySet(store)
+	for _, k := range store.Keys {
+		if revokedSet[k.ID] {
+			revoked++
+		} else {
+			active++
+			if k.Role == RoleAdmin && adminID == "" {
+				adminID = k.ID
+			}
+		}
+	}
+	return active, revoked, adminID
 }
 
 func findKeyByPublicKey(store *TrustStore, pub ed25519.PublicKey) (*KeyEntry, error) {
@@ -337,9 +417,8 @@ func generateKeyID(fullName string, role string, existing []KeyEntry) string {
 
 	maxSeq := 0
 	for _, k := range existing {
-		if strings.HasPrefix(k.ID, prefix) {
-			// Parse the sequence number
-			suffix := strings.TrimPrefix(k.ID, prefix)
+		if after, ok := strings.CutPrefix(k.ID, prefix); ok {
+			suffix := after
 			var seq int
 			if _, err := fmt.Sscanf(suffix, "%d", &seq); err == nil {
 				if seq > maxSeq {

@@ -1,7 +1,7 @@
 // Copyright (c) 2025–2026 André Gustavo Leão de Melo Ataíde (had-nu). All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-Wardex-Commercial
 
-package accept
+package audit
 
 import (
 	"bufio"
@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/utils"
 )
 
 var auditMu sync.Mutex
@@ -34,8 +34,7 @@ func AuditLog(path string, entry model.AuditEntry) error {
 		return err
 	}
 
-	cwd, _ := os.Getwd()
-	safePathStr, err := utils.SafePath(cwd, path)
+	safePathStr, err := cli.SafePath(path)
 	if err != nil {
 		return err
 	}
@@ -57,8 +56,7 @@ func AuditLog(path string, entry model.AuditEntry) error {
 
 // AuditCountCreated returns the number of "acceptance.created" events in the audit log.
 func AuditCountCreated(path string) (int, error) {
-	cwd, _ := os.Getwd()
-	safePathStr, err := utils.SafePath(cwd, path)
+	safePathStr, err := cli.SafePath(path)
 	if err != nil {
 		return 0, err
 	}

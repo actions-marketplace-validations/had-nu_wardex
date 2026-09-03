@@ -10,13 +10,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/utils"
 )
 
 func loadCSV(path string) ([]model.ExistingControl, error) {
-	cwd, _ := os.Getwd()
-	safePathStr, err := utils.SafePath(cwd, path)
+	safePathStr, err := cli.SafePath(path)
 	if err != nil {
 		return nil, fmt.Errorf("safe path validation failed: %w", err)
 	}
@@ -74,8 +73,8 @@ func loadCSV(path string) ([]model.ExistingControl, error) {
 		evidenceStr := get("evidences")
 		var evidences []model.Evidence
 		if evidenceStr != "" {
-			parts := strings.Split(evidenceStr, "|")
-			for _, p := range parts {
+			parts := strings.SplitSeq(evidenceStr, "|")
+			for p := range parts {
 				kv := strings.SplitN(p, ":", 2)
 				if len(kv) == 2 {
 					evidences = append(evidences, model.Evidence{Type: kv[0], Ref: kv[1]})

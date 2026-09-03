@@ -14,6 +14,7 @@ import (
 	"github.com/had-nu/wardex/v2/config"
 	"github.com/had-nu/wardex/v2/pkg/accept"
 	"github.com/had-nu/wardex/v2/pkg/art14"
+	"github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/exitcodes"
 	"github.com/had-nu/wardex/v2/pkg/model"
 	"github.com/had-nu/wardex/v2/pkg/ui"
@@ -282,7 +283,6 @@ func runMarkDispatched(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Append dispatch entry to gate audit log
 	logPath := "wardex-gate-audit.log"
 	if cfg.Reporting.GateLog.Path != "" {
 		logPath = cfg.Reporting.GateLog.Path
@@ -293,7 +293,7 @@ func runMarkDispatched(cmd *cobra.Command, args []string) error {
 		Timestamp:                     time.Now().UTC(),
 		Event:                         "active-exploit.dispatched",
 		ConfigHash:                    configHash,
-		OverallDecision:               "block",
+		OverallDecision:               model.DecisionBlock,
 		Status:                        "block",
 		Detail:                        fmt.Sprintf("Article 14 notification marked as dispatched (phase: %s) for CVE(s): %s", phase, strings.Join(art.Notification.CVEIDs, ", ")),
 		ActivelyExploited:             art.Notification.CVEIDs,
@@ -418,8 +418,7 @@ func runFinalize(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	err = os.WriteFile(path, data, 0600)
-	if err != nil {
+	if err := cli.SafeWriteFile(path, data); err != nil {
 		return err
 	}
 
@@ -441,7 +440,7 @@ func runVerify(cmd *cobra.Command, args []string) error {
 
 	key, err := accept.ResolveSecret(*cfg)
 	if err != nil {
-		return fmt.Errorf("verify: WARDEX_ACCEPT_SECRET is required: %w", err)
+		return fmt.Errorf("verify: WARDEX_ACCEPT_SECRET is required for Art. 14 HMAC verification.\n\nHINT: Generate a key with:\n  openssl rand -base64 32\n\nThen export:\n  export WARDEX_ACCEPT_SECRET=\"$(openssl rand -base64 32)\"\n\nOriginal error: %w", err)
 	}
 
 	err = art14.VerifyArtefact(art, key)

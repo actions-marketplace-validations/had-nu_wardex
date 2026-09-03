@@ -7,11 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"os"
 	"strings"
 
+	"github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/utils"
+	"github.com/had-nu/wardex/v2/pkg/ui"
 )
 
 // CycloneDXReport represents the minimal structure of a CycloneDX 1.5 SBOM
@@ -40,12 +40,7 @@ type CycloneDXVulnerability struct {
 // ParseCycloneDX reads a CycloneDX 1.5 JSON formatted SBOM and extracts
 // the embedded vulnerabilities into the Wardex model.
 func ParseCycloneDX(filepath string) ([]model.Vulnerability, error) {
-	cwd, _ := os.Getwd()
-	safePathStr, err := utils.SafePath(cwd, filepath)
-	if err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(safePathStr) // #nosec G304
+	data, err := cli.SafeReadFile(filepath)
 	if err != nil {
 		if _, ok := err.(*fs.PathError); ok {
 			return nil, fmt.Errorf("file not found: %s", filepath)
@@ -72,12 +67,11 @@ func ParseCycloneDX(filepath string) ([]model.Vulnerability, error) {
 		if v.Analysis != nil {
 			state := strings.ToLower(v.Analysis.State)
 			if state == "not_affected" || state == "false_positive" {
-				fmt.Fprintf(os.Stderr, "[INFO] Ignoring %s due to VEX analysis state: %s\n", v.ID, state)
+				ui.Infof("Ignoring %s due to VEX analysis state: %s", v.ID, state)
 				continue
 			}
 		}
 
-		// Find the best CVSS score
 		var bestScore float64
 		for _, rating := range v.Ratings {
 			if rating.Score > bestScore && (rating.Method == "CVSSv3" || rating.Method == "CVSSv31" || rating.Method == "CVSSv4" || rating.Method == "CVSSv2") {
@@ -99,12 +93,11 @@ func ParseCycloneDX(filepath string) ([]model.Vulnerability, error) {
 					bestScore = 2.0
 				}
 				if bestScore > 0 {
-					break // Break on first found severity
+					break
 				}
 			}
 		}
 
-		// Grab the component ref if available
 		comp := "unknown-component"
 		if len(v.Affects) > 0 {
 			// e.g. pkg:npm/lodash@4.17.21
@@ -114,7 +107,6 @@ func ParseCycloneDX(filepath string) ([]model.Vulnerability, error) {
 			}
 		}
 
-		// Deduplicate based on CVE+Component
 		key := v.ID + ":" + comp
 		if seen[key] {
 			continue
@@ -135,10 +127,10 @@ func ParseCycloneDX(filepath string) ([]model.Vulnerability, error) {
 	}
 
 	if skippedEmptyID > 0 {
-		fmt.Fprintf(os.Stderr, "[WARN] %d CycloneDX CVEs skipped — empty ID\n", skippedEmptyID)
+		ui.Warnf("%d CycloneDX CVEs skipped — empty ID", skippedEmptyID)
 	}
 	if skippedNoScore > 0 {
-		fmt.Fprintf(os.Stderr, "[WARN] %d CycloneDX CVEs skipped — no CVSS score available\n", skippedNoScore)
+		ui.Warnf("%d CycloneDX CVEs skipped — no CVSS score available", skippedNoScore)
 	}
 
 	return vulns, nil

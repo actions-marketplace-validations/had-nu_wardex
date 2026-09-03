@@ -4,12 +4,12 @@
 package ingestion
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
 
+	"github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/utils"
 )
 
 type jsonExistingControl struct {
@@ -32,21 +32,20 @@ type jsonFormat struct {
 }
 
 func loadJSON(path string) ([]model.ExistingControl, error) {
-	cwd, _ := os.Getwd()
-	safePathStr, err := utils.SafePath(cwd, path)
-	if err != nil {
-		return nil, fmt.Errorf("safe path validation failed: %w", err)
-	}
-	data, err := os.ReadFile(safePathStr) // #nosec G304
+	data, err := cli.SafeReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading file: %w", err)
 	}
 
 	var parsed jsonFormat
-	if err := json.Unmarshal(data, &parsed); err != nil || len(parsed.Controls) == 0 {
+	dec1 := json.NewDecoder(bytes.NewReader(data))
+	dec1.DisallowUnknownFields()
+	if err := dec1.Decode(&parsed); err != nil || len(parsed.Controls) == 0 {
 		// Try root list format if wrapped format fails or is empty
 		var rootList []jsonExistingControl
-		if err2 := json.Unmarshal(data, &rootList); err2 == nil && len(rootList) > 0 {
+		dec2 := json.NewDecoder(bytes.NewReader(data))
+		dec2.DisallowUnknownFields()
+		if err2 := dec2.Decode(&rootList); err2 == nil && len(rootList) > 0 {
 			parsed.Controls = rootList
 		} else if err != nil {
 			return nil, fmt.Errorf("parsing JSON: %w", err)

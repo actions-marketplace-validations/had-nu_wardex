@@ -9,12 +9,17 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/had-nu/wardex/v2/pkg/atomicwrite"
+	"github.com/had-nu/wardex/v2/pkg/cli"
+	"github.com/had-nu/wardex/v2/pkg/model"
+	"github.com/had-nu/wardex/v2/pkg/ui"
 )
 
 // Store manages the persistent state directory.
 type Store struct {
-	root   string // .wardex/ directory
-	chain  *ChainFile
+	root  string // .wardex/ directory
+	chain *ChainFile
 }
 
 // New creates or opens a state store at the given root directory.
@@ -37,7 +42,7 @@ func New(root string) (*Store, error) {
 // LoadState returns the current consolidated state.
 func (s *Store) LoadState() (*State, error) {
 	path := filepath.Join(s.root, "state.json")
-	data, err := os.ReadFile(path) // #nosec G304
+	data, err := cli.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return EmptyState(), nil
@@ -62,12 +67,10 @@ func (s *Store) SaveState(state *State) error {
 		return fmt.Errorf("statestore: marshal state: %w", err)
 	}
 
-	// Write atomically
 	if err := atomicWrite(filepath.Join(s.root, "state.json"), data); err != nil {
 		return err
 	}
 
-	// Append to chain
 	dataHash := HashBytes(data)
 	AppendEntry(s.chain, dataHash)
 
@@ -75,20 +78,18 @@ func (s *Store) SaveState(state *State) error {
 }
 
 // RecordDecision records a gate decision to the state and history.
-func (s *Store) RecordDecision(decision string, risk float64, vulnCount int, activeAccepts int, expiringSoon []string) error {
+func (s *Store) RecordDecision(decision model.Decision, risk float64, vulnCount int, activeAccepts int, expiringSoon []string) error {
 	state, err := s.LoadState()
 	if err != nil {
 		return err
 	}
 
-	// Update state
 	state.LastDecision = decision
 	state.LastRisk = risk
 	state.RunCount++
 	state.ActiveAccepts = activeAccepts
 	state.ExpiringSoon = expiringSoon
 
-	// Append trend point
 	point := TrendPoint{
 		Date:      time.Now().UTC(),
 		Risk:      risk,
@@ -97,17 +98,14 @@ func (s *Store) RecordDecision(decision string, risk float64, vulnCount int, act
 	}
 	state.Trend = append(state.Trend, point)
 
-	// Keep only last 90 days of trend data
 	if len(state.Trend) > 90 {
 		state.Trend = state.Trend[len(state.Trend)-90:]
 	}
 
-	// Save state
 	if err := s.SaveState(state); err != nil {
 		return err
 	}
 
-	// Save history snapshot
 	if err := s.saveHistorySnapshot(state); err != nil {
 		return fmt.Errorf("statestore: save history: %w", err)
 	}
@@ -164,10 +162,10 @@ func (s *Store) TrendAnalysis() (*TrendAnalysis, error) {
 	}
 
 	analysis := &TrendAnalysis{
-		TotalRuns:  len(history),
-		OldestRun:  history[0].Date,
-		NewestRun:  history[len(history)-1].Date,
-		MinRisk:    1.0,
+		TotalRuns: len(history),
+		OldestRun: history[0].Date,
+		NewestRun: history[len(history)-1].Date,
+		MinRisk:   1.0,
 	}
 
 	var totalRisk float64
@@ -180,11 +178,11 @@ func (s *Store) TrendAnalysis() (*TrendAnalysis, error) {
 			analysis.MaxRisk = p.Risk
 		}
 		switch p.Decision {
-		case "allow":
+		case model.DecisionAllow:
 			analysis.AllowCount++
-		case "warn":
+		case model.DecisionWarn:
 			analysis.WarnCount++
-		case "block":
+		case model.DecisionBlock:
 			analysis.BlockCount++
 		}
 	}
@@ -235,7 +233,7 @@ func (s *Store) Cleanup(retentionDays int) error {
 	}
 
 	if removed > 0 {
-		fmt.Fprintf(os.Stderr, "[INFO] Cleaned up %d old history snapshots\n", removed)
+		ui.Infof("Cleaned up %d old history snapshots", removed)
 	}
 	return nil
 }
@@ -257,24 +255,15 @@ func (s *Store) ChainPath() string {
 
 // atomicWrite writes data to a temp file then renames.
 func atomicWrite(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return fmt.Errorf("statestore: write tmp: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		// #nosec G104 — best-effort cleanup of temp file
-		os.Remove(tmp) //nolint:errcheck
-		return fmt.Errorf("statestore: rename: %w", err)
-	}
-	return nil
+	return atomicwrite.Write(path, data)
 }
 
 // marshalJSON marshals to indented JSON.
-func marshalJSON(v interface{}) ([]byte, error) {
+func marshalJSON(v any) ([]byte, error) {
 	return json.MarshalIndent(v, "", "  ")
 }
 
 // unmarshalJSON unmarshals JSON data.
-func unmarshalJSON(data []byte, v interface{}) error {
+func unmarshalJSON(data []byte, v any) error {
 	return json.Unmarshal(data, v)
 }

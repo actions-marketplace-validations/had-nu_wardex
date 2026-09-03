@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/utils"
 )
 
 func generateCSV(report model.GapReport, outFile string) error {
@@ -18,11 +18,7 @@ func generateCSV(report model.GapReport, outFile string) error {
 	if outFile == "stdout" || outFile == "" {
 		f = os.Stdout
 	} else {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-		safePathStr, err := utils.SafePath(cwd, outFile)
+		safePathStr, err := cli.SafeOutputPath(outFile)
 		if err != nil {
 			return err
 		}
@@ -85,7 +81,7 @@ func generateCSV(report model.GapReport, outFile string) error {
 					fmt.Sprintf("%.1f", dec.Breakdown.CVSSBase),
 					fmt.Sprintf("%.2f", dec.Breakdown.EPSSFactor),
 					fmt.Sprintf("%.1f", dec.ReleaseRisk),
-					dec.Decision,
+					string(dec.Decision),
 				}
 				if err := writer.Write(row); err != nil {
 					return fmt.Errorf("failed to write gate row: %w", err)

@@ -10,28 +10,28 @@ import (
 	"os"
 	"strings"
 
+	"github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/utils"
 )
 
 //go:embed templates/report.html
 var reportTemplate string
 
 type templateData struct {
-	Title        string
-	GeneratedAt  string
-	Version      string
-	Summary      templateSummary
-	Domains      []templateDomain
-	LayerDelta   *templateLayerDelta
-	Gate         *templateGate
-	Assets       []templateAsset
-	Roadmap      []templateRoadmapItem
-	HasDelta     bool
-	HasLayer     bool
-	HasGate      bool
-	HasAssets    bool
-	HasRoadmap   bool
+	Title       string
+	GeneratedAt string
+	Version     string
+	Summary     templateSummary
+	Domains     []templateDomain
+	LayerDelta  *templateLayerDelta
+	Gate        *templateGate
+	Assets      []templateAsset
+	Roadmap     []templateRoadmapItem
+	HasDelta    bool
+	HasLayer    bool
+	HasGate     bool
+	HasAssets   bool
+	HasRoadmap  bool
 }
 
 type templateSummary struct {
@@ -53,40 +53,40 @@ type templateDomain struct {
 }
 
 type templateLayerDelta struct {
-	Documented    int
-	Implemented   int
-	Active        int
-	ActivePct     string
-	PolicyGap     int
-	PolicyGapPct  string
-	ShadowSec     int
-	ShadowSecPct  string
+	Documented   int
+	Implemented  int
+	Active       int
+	ActivePct    string
+	PolicyGap    int
+	PolicyGapPct string
+	ShadowSec    int
+	ShadowSecPct string
 }
 
 type templateGate struct {
-	Decision  string
+	Decision      string
 	DecisionClass string
-	Maturity  string
-	Decisions []templateGateDecision
-	HasDecisions bool
+	Maturity      string
+	Decisions     []templateGateDecision
+	HasDecisions  bool
 }
 
 type templateGateDecision struct {
-	CVE     string
-	CVSS    string
-	EPSS    string
-	Risk    string
+	CVE      string
+	CVSS     string
+	EPSS     string
+	Risk     string
 	Decision string
-	Class   string
+	Class    string
 }
 
 type templateAsset struct {
-	Name       string
-	Score      string
-	Status     string
-	StatusIcon string
+	Name        string
+	Score       string
+	Status      string
+	StatusIcon  string
 	StatusClass string
-	Missing    string
+	Missing     string
 }
 
 type templateRoadmapItem struct {
@@ -187,17 +187,19 @@ func generateHTML(report model.GapReport, outFile string) error {
 	if report.Gate != nil {
 		decClass := "allow"
 		switch report.Gate.OverallDecision {
-		case "block":
+		case model.DecisionBlock:
 			decClass = "block"
-		case "warn":
+		case model.DecisionWarn:
 			decClass = "warn"
+		case model.DecisionAllow:
 		}
 		icon := "ALLOW"
 		switch report.Gate.OverallDecision {
-		case "block":
+		case model.DecisionBlock:
 			icon = "BLOCK"
-		case "warn":
+		case model.DecisionWarn:
 			icon = "WARN"
+		case model.DecisionAllow:
 		}
 		gate := templateGate{
 			Decision:      strings.ToUpper(icon),
@@ -207,17 +209,18 @@ func generateHTML(report model.GapReport, outFile string) error {
 		for _, dec := range report.Gate.Decisions {
 			dClass := "allow"
 			switch dec.Decision {
-			case "block":
+			case model.DecisionBlock:
 				dClass = "block"
-			case "warn":
+			case model.DecisionWarn:
 				dClass = "warn"
+			case model.DecisionAllow:
 			}
 			gate.Decisions = append(gate.Decisions, templateGateDecision{
 				CVE:      dec.Vulnerability.CVEID,
 				CVSS:     fmt.Sprintf("%.1f", dec.Breakdown.CVSSBase),
 				EPSS:     fmt.Sprintf("%.2f", dec.Breakdown.EPSSFactor),
 				Risk:     fmt.Sprintf("%.2f", dec.ReleaseRisk),
-				Decision: strings.ToUpper(dec.Decision),
+				Decision: strings.ToUpper(string(dec.Decision)),
 				Class:    dClass,
 			})
 		}
@@ -285,11 +288,7 @@ func generateHTML(report model.GapReport, outFile string) error {
 		return err
 	}
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-	safePath, err := utils.SafePath(cwd, outFile)
+	safePath, err := cli.SafeOutputPath(outFile)
 	if err != nil {
 		return err
 	}

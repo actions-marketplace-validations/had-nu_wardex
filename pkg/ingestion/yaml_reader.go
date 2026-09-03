@@ -6,10 +6,9 @@ package ingestion
 import (
 	"bytes"
 	"fmt"
-	"os"
 
+	"github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/utils"
 	"gopkg.in/yaml.v3"
 )
 
@@ -34,22 +33,20 @@ type yamlFormat struct {
 }
 
 func loadYAML(path string) ([]model.ExistingControl, error) {
-	cwd, _ := os.Getwd()
-	safePathStr, err := utils.SafePath(cwd, path)
-	if err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(safePathStr) // #nosec G304
+	data, err := cli.SafeReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading file: %w", err)
 	}
 
 	var parsed yamlFormat
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
 	if err := decoder.Decode(&parsed); err != nil || len(parsed.Controls) == 0 {
 		// Try root list format if wrapped format fails or is empty
 		var rootList []yamlExistingControl
-		if err2 := yaml.Unmarshal(data, &rootList); err2 == nil && len(rootList) > 0 {
+		dec2 := yaml.NewDecoder(bytes.NewReader(data))
+		dec2.KnownFields(true)
+		if err2 := dec2.Decode(&rootList); err2 == nil && len(rootList) > 0 {
 			parsed.Controls = rootList
 		} else if err != nil {
 			return nil, fmt.Errorf("parsing YAML: %w", err)

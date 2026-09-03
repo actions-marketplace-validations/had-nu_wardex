@@ -6,13 +6,14 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/spf13/cobra"
 	"github.com/had-nu/wardex/v2/pkg/model"
+	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
 
 func TestEvaluateWritesGateAuditLog(t *testing.T) {
 	tmpDir := t.TempDir()
+	t.Chdir(tmpDir)
 	logPath := filepath.Join(tmpDir, "gate.log")
 	evidenceFile := filepath.Join(tmpDir, "evidence.yaml")
 
@@ -63,13 +64,11 @@ func TestEvaluateWritesGateAuditLog(t *testing.T) {
 	if entry.Event != "gate.evaluated" {
 		t.Errorf("Expected event gate.evaluated, got %s", entry.Event)
 	}
-	if entry.OverallDecision != "allow" {
+	if entry.OverallDecision != model.DecisionAllow {
 		t.Errorf("Expected decision allow, got %s", entry.OverallDecision)
 	}
 }
 
-type discardWriter struct{}
-func (d discardWriter) Write(p []byte) (n int, err error) { return len(p), nil }
 func ioDiscard() *os.File {
 	return os.NewFile(0, os.DevNull)
 }

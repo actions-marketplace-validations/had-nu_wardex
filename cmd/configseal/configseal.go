@@ -45,7 +45,7 @@ any subsequent trust store changes require re-sealing.`,
 
 func init() {
 	home, _ := os.UserHomeDir()
-	defaultKeyring := filepath.Join(home, ".wardex", "keyring.wex")
+	defaultKeyring := filepath.Join(home, ".crypto", "trust", "root.key")
 
 	SealCmd.Flags().StringVar(&keyringPath, "keyring", defaultKeyring, "Path to private key (required)")
 	SealCmd.Flags().StringVar(&inputPath, "input", "", "Path to wardex-config.yaml draft (required)")
@@ -53,11 +53,11 @@ func init() {
 	SealCmd.Flags().StringVar(&trustRef, "trust", "", "Path or URL to wardex-trust.yaml\nOverrides WARDEX_TRUST_STORE if set (default: ./wardex-trust.yaml)")
 	_ = SealCmd.MarkFlagRequired("input")
 
-	ConfigCmd.AddCommand(SealCmd)
+	ConfigCmd.AddCommand(SealCmd, HashCmd, ShowCmd)
 }
 
 func runConfigSeal(cmd *cobra.Command, args []string) error {
-	if err := trust.SealConfig(keyringPath, inputPath, outPath, trustRef); err != nil {
+	if err := trust.SealConfig(cmd.Context(), keyringPath, inputPath, outPath, trustRef); err != nil {
 		return err
 	}
 

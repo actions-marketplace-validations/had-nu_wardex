@@ -9,8 +9,10 @@ import (
 	"io"
 	"os"
 
+	"github.com/had-nu/wardex/v2/internal/cpl"
+	"github.com/had-nu/wardex/v2/pkg/attest"
+	"github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/utils"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -35,6 +37,7 @@ type GrypeReport struct {
 var grypeOutFile string
 var defaultEpss float64
 var kevCataloguePath string
+var attestKeyPath string
 
 var GrypeCmd = &cobra.Command{
 	Use:   "grype <input.json>",
@@ -47,18 +50,13 @@ func init() {
 	GrypeCmd.Flags().StringVarP(&grypeOutFile, "output", "o", "wardex-vulns.yaml", "Output file for Wardex YAML")
 	GrypeCmd.Flags().Float64Var(&defaultEpss, "default-epss", 0.0, "Default EPSS score (0.0 = unknown, gate assumes worst-case 1.0). Use 'wardex enrich epss' to fetch real scores.")
 	GrypeCmd.Flags().StringVar(&kevCataloguePath, "kev", "", "Path to a downloaded CISA KEV catalogue JSON snapshot. Download with:\n  curl -sSL https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json -o kev-catalogue.json")
+	GrypeCmd.Flags().StringVar(&attestKeyPath, "attest", "", "Path to Ed25519 private key for 3CP tool attestation signing")
 }
 
 func runConvertGrype(cmd *cobra.Command, args []string) {
 	inFile := args[0]
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error getting current working directory: %v\n", err)
-		os.Exit(1)
-	}
-
-	safePathStr, err := utils.SafePath(cwd, inFile)
+	safePathStr, err := cli.SafePath(inFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error resolving safe path for input file: %v\n", err)
 		os.Exit(1)
@@ -170,19 +168,75 @@ func runConvertGrype(cmd *cobra.Command, args []string) {
 		fmt.Fprintf(os.Stderr, "[INFO] Skipped %d CVEs (empty ID: %d, duplicate: %d)\n", skippedEmpty+skippedDuplicate, skippedEmpty, skippedDuplicate)
 	}
 
+	outputPath := grypeOutFile
 	yamlData, err := yaml.Marshal(&out)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error encoding YAML: %v\n", err)
 		os.Exit(1)
 	}
 
-	if grypeOutFile == "stdout" || grypeOutFile == "-" {
+	if outputPath == "stdout" || outputPath == "-" {
 		fmt.Print(string(yamlData))
 	} else {
-		if err := os.WriteFile(grypeOutFile, yamlData, 0600); err != nil {
+		if err := cli.SafeWriteFile(outputPath, yamlData); err != nil {
 			fmt.Fprintf(os.Stderr, "Error writing output file: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Successfully converted %d vulnerabilities to %s\n", len(out.Vulnerabilities), grypeOutFile)
+		fmt.Printf("Successfully converted %d vulnerabilities to %s\n", len(out.Vulnerabilities), outputPath)
 	}
+
+	if attestKeyPath != "" && outputPath != "stdout" && outputPath != "-" {
+		if err := attestOutput("wardex-convert/grype", inFile, outputPath, attestKeyPath); err != nil {
+			fmt.Fprintf(os.Stderr, "[WARN] Attestation failed: %v\n", err)
+		}
+	}
+}
+
+func attestOutput(toolName, inputFile, outputFile, keyPath string) error {
+	inHash, err := attest.FileHash(inputFile)
+	if err != nil {
+		return fmt.Errorf("hash input: %w", err)
+	}
+
+	outHash, err := attest.FileHash(outputFile)
+	if err != nil {
+		return fmt.Errorf("hash output: %w", err)
+	}
+
+	a := attest.New(toolName, "2.3.0").
+		SetInputHash(inHash).
+		SetOutputHash(outHash).
+		SetConvertedBy(toolName)
+
+	signer := func(msg []byte) ([]byte, error) {
+		sig, _, err := attest.SignWithEd25519(keyPath, msg)
+		return sig, err
+	}
+
+	_, keyID, err := attest.SignWithEd25519(keyPath, []byte("probe"))
+	if err != nil {
+		return fmt.Errorf("load key: %w", err)
+	}
+
+	signed, err := a.Sign(signer, keyID)
+	if err != nil {
+		return fmt.Errorf("sign: %w", err)
+	}
+
+	attestPath := outputFile + ".attest"
+	out, err := yaml.Marshal(signed)
+	if err != nil {
+		return fmt.Errorf("marshal attestation: %w", err)
+	}
+	if err := cli.SafeWriteFile(attestPath, out); err != nil {
+		return fmt.Errorf("write attestation: %w", err)
+	}
+
+	cfgHash, err := cpl.ComputeConfigHash(outHash, cpl.AlgoSHA256)
+	if err == nil {
+		a.SetConfigHash(cfgHash)
+	}
+
+	fmt.Fprintf(os.Stderr, "[PROVENANCE] Signed attestation written to %s\n", attestPath)
+	return nil
 }

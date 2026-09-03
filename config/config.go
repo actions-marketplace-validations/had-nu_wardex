@@ -4,13 +4,58 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"os"
 
+	"github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/utils"
 	"gopkg.in/yaml.v3"
 )
+
+// getActor resolves the actor identity from environment variables.
+func getActor() string {
+	if a := os.Getenv("WARDEX_ACTOR"); a != "" {
+		return a
+	}
+	if a := os.Getenv("GITHUB_ACTOR"); a != "" {
+		return a
+	}
+	return os.Getenv("USER")
+}
+
+// ApplyProfile applies an RBAC profile override to the config.
+// If the profile exists and the actor is authorized, the config's gate thresholds
+// are overridden. Returns a descriptive message for CLI output.
+func ApplyProfile(cfg *Config, profileName string, stderr io.Writer) string {
+	if profileName == "" {
+		return ""
+	}
+
+	p, ok := cfg.Profiles[profileName]
+	if !ok {
+		return fmt.Sprintf("Warning: Profile %q not found. Using defaults.", profileName)
+	}
+
+	actor := getActor()
+	allowed := len(p.AllowedActors) == 0
+	for _, a := range p.AllowedActors {
+		if a == "*" || a == actor {
+			allowed = true
+			break
+		}
+	}
+
+	if !allowed {
+		fmt.Fprintf(stderr, "[RBAC VIOLATION] Actor %q is not authorized for profile %q!\n[RBAC ENFORCEMENT] Override rejected. Falling back to strict baseline configuration.\n", actor, profileName)
+		return ""
+	}
+
+	cfg.ReleaseGate.RiskAppetite = p.RiskAppetite
+	cfg.ReleaseGate.WarnAbove = p.WarnAbove
+	return fmt.Sprintf("RBAC Verified. Profile %q loaded (RiskAppetite: %.2f)", profileName, p.RiskAppetite)
+}
 
 type ReleaseGate struct {
 	Enabled              bool                        `yaml:"enabled"`
@@ -47,9 +92,9 @@ type ENISAQueueConfig struct {
 }
 
 type ReportingConfig struct {
-	Format     string          `yaml:"format"`
-	Output     string          `yaml:"output"`
-	GateLog    GateLogConfig   `yaml:"gate_log"`
+	Format     string           `yaml:"format"`
+	Output     string           `yaml:"output"`
+	GateLog    GateLogConfig    `yaml:"gate_log"`
 	ENISAQueue ENISAQueueConfig `yaml:"enisa_queue"` // NEW in v2.0
 }
 
@@ -105,10 +150,16 @@ type DivergenceWebhookConfig struct {
 
 // StateStoreConfig configures the persistent state store.
 type StateStoreConfig struct {
-	Enabled         bool   `yaml:"enabled"`
-	Dir             string `yaml:"dir"`              // default: ".wardex"
-	RetentionDays   int    `yaml:"retention_days"`   // default: 90
-	WORM            bool   `yaml:"worm"`              // enable WORM protection
+	Enabled       bool   `yaml:"enabled"`
+	Dir           string `yaml:"dir"`            // default: ".wardex"
+	RetentionDays int    `yaml:"retention_days"` // default: 90
+	WORM          bool   `yaml:"worm"`           // enable WORM protection
+}
+
+type ProvenanceConfig struct {
+	Enabled string            `yaml:"enabled"` // "noop" | "grpc" | "gleipnir-embedded"
+	Address string            `yaml:"address"` // host:port for grpc driver
+	Options map[string]string `yaml:"options"` // driver-specific options
 }
 
 type Config struct {
@@ -116,20 +167,15 @@ type Config struct {
 	AcceptanceConfig AcceptanceConfig   `yaml:"acceptance"`
 	Reporting        ReportingConfig    `yaml:"reporting"`
 	Profiles         map[string]Profile `yaml:"profiles"`
-	CRA              CRAConfig          `yaml:"cra"`              // NEW in v2.0
-	Notifications    NotificationConfig `yaml:"notifications"`    // NEW in v2.2 — CPL
-	StateStore       StateStoreConfig   `yaml:"state_store"`      // NEW in v2.3 — persistent state
+	CRA              CRAConfig          `yaml:"cra"`           // NEW in v2.0
+	Notifications    NotificationConfig `yaml:"notifications"` // NEW in v2.2 — CPL
+	StateStore       StateStoreConfig   `yaml:"state_store"`   // NEW in v2.3 — persistent state
+	Provenance       ProvenanceConfig   `yaml:"provenance"`    // NEW in v2.3 — provenance anchor
 }
 
 // Load reads and parses the configuration file. Returns an empty default if not found.
 func Load(path string) (*Config, error) {
-	cwd, _ := os.Getwd()
-	safePathStr, err := utils.SafePath(cwd, path)
-	if err != nil {
-		return nil, err
-	}
-
-	data, err := os.ReadFile(safePathStr) // #nosec G304
+	data, err := cli.SafeReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// Return defaults
@@ -141,7 +187,9 @@ func Load(path string) (*Config, error) {
 	}
 
 	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("parsing config: %w", err)
 	}
 

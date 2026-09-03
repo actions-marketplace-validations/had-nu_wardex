@@ -4,6 +4,193 @@ All notable changes to this project will be documented in this file.
 
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] — 2026-08-20
+
+### Added — Go 1.27 & Hardening
+
+- **Go 1.27.0 migration**: `go.mod` now declares `go 1.27.0`. The toolchain uses
+  `GOTOOLCHAIN=auto`; Docker builds on `golang:1.27-alpine`.
+- **`go fix` modernizations**: applied `omitzero`; fixed a duplicated `Timestamp`
+  field in `cmd/chain/seal.go`. A CI gate runs `go fix ./...` and fails on any
+  diff.
+- **CI on Go 1.27.0**: build/test (with `-race` and coverage threshold), vet
+  (including `stdversion`), golangci-lint v2.13.1, govulncheck, and gosec jobs.
+- **Audited `encoding/json` v2**: JSON error assertions use type checks/prefixes
+  instead of exact strings.
+
+### Hardening — Architecture (Eixo B)
+
+- **`pkg/orchestrator`**: new package owning the full evaluation pipeline.
+  `EvaluationPipeline.Run` (gap analysis + optional release gate + snapshot +
+  report + exit decision) and `RunGate` (the `wardex evaluate` flow) never call
+  `os.Exit` and never write directly to `os.Stderr`; they log through an injected
+  `*slog.Logger` and return the exit code for the caller to apply.
+  `main.go::runWardex` (28 lines) and `cmd/evaluate::runEvaluate` (26 lines) are
+  now thin wrappers.
+- **`pkg/cli/safefile.go`**: centralized file I/O. `SafeReadFile`/`SafeWriteFile`
+  wrap path validation and concentrate all `#nosec G304` annotations; 46 call
+  sites migrated. Zero `os.ReadFile` remains outside `safefile.go`.
+- **`log/slog` migration**: new `pkg/ui/logger.go` (`NewLogger`, `NewLoggerTo`,
+  text/JSON handlers, `[PREFIX]` TTY style, syslog endpoint support). All
+  `pkg/*` `fmt.Fprintf(os.Stderr, ...)` sites replaced; legacy `Log*` helpers
+  delegate to the global logger.
+- **`context.Context` propagation**: `pkg/epss`, `pkg/trust` (fetch/seal),
+  `internal/notification`, `pkg/accept` forwarders/notifiers, `pkg/gate` and the
+  `cmd/evaluate` helpers now thread `context.Context` through to the final
+  network call (`http.NewRequestWithContext`). The Windows syslog stub implements
+  the ctx-based `Send` signature.
+- **`pkg/accept` decomposition**: split into `store/`, `verify/`, `audit/`,
+  `forward/`, and `rules/` sub-packages with no import cycles. `pkg/accept` is
+  now a **deprecated re-export facade** (removed in v3.0).
+- **`ConfigHash`** moved to `internal/cpl/hash.go`; **`ReadReport`** moved to
+  `pkg/report/reader.go` (re-exported by the facade).
+- **Idiomatic sorting**: three hand-rolled bubble sorts replaced with
+  `slices.SortFunc` (`main.go` roadmap, `pkg/sdk/assess.go`, `cmd/chain/seal.go`).
+- **`config.ApplyProfile`** now accepts `io.Writer` instead of `*os.File`.
+
+### Hardening — Tests & Fuzzing
+
+- **`pkg/orchestrator` test coverage ≥ 80%** (currently 83.5%): evaluation
+  pipeline, gate pipeline (including sealed `.wexstate` configs, state store +
+  trend, Article 14 active-exploitation, strict/dry-run/json/csv), and helper
+  unit tests.
+- **Property-based fuzz tests with invariants**:
+  - `pkg/ingestion`: parsed controls must have non-empty ID/Name, maturity in
+    `1..5`, a known layer, and positive context weight. This caught and fixed an
+    unvalidated layer coercion bug (`layer: 0` → `"0"`) in `validateControl`.
+  - `pkg/cli/pathguard`: resolved paths never escape the workspace; null-byte,
+    overlong, and `/proc`/`/sys`/`/dev` output paths are always rejected.
+  - `pkg/accept/verify`: sign/verify round-trip invariant, tamper and wrong-key
+    rejection, and corrupted batch signatures.
+- **`go test -race ./...`** passes; **golangci-lint v2.13.1** reports zero issues.
+
+### Breaking / Migration Notes
+
+- **Go ≥ 1.27** is now required to build Wardex.
+- `pkg/accept`, `accept.ConfigHash`, `accept.ReadReport` are deprecated; import
+  the sub-packages or `internal/cpl`/`pkg/report` directly (removed in v3.0).
+- The RBAC profile warning and gate hints are now emitted through `slog` and the
+  injected logger instead of direct `os.Stderr` writes.
+
+## [2.4.1] — 2026-07-17
+
+### Changed
+
+- **Version bump** to `2.4.1`.
+- **`wardex-config.yaml`**: `provenance.node_id` updated to `wardex-release-v2.4.1`.
+- **README**: Removed the heuristic scoring formula from `README.md` (PT) and `README-en.md` (EN) — the formula was documentation-only and never consumed by the scorer.
+
+### Refactor (Code Health Audit — Phases 1–3)
+
+- **Typed `model.Decision`**: Introduced `model.Decision` type with `DecisionAllow`, `DecisionBlock`, `DecisionWarn` constants. Replaced all raw `"allow"`/`"block"`/`"warn"` string comparisons across `pkg/releasegate`, `pkg/statestore`, `pkg/report`, `cmd/evaluate`, `cmd/art14`, `cmd/aggregate`, `pkg/accept`, and `main.go`.
+- **Dead code removal**: Removed deprecated `exitcodes.Tampered` alias (superseded by `StoreInconsistent` / `Tampered` split since v2.1.2).
+- **Tool relocation**: `cmd/gen-sbom/` moved to `tools/gen-sbom/` to separate build-time tooling from the CLI command tree.
+- **RBAC extraction**: Duplicated RBAC/profile logic extracted into `config.ApplyProfile`; both `main.go` and `evaluate_helpers.go` now use the shared implementation.
+- **Exhaustive switch lint**: All `Decision` switches made exhaustive to satisfy the `exhaustive` linter (zero issues).
+
+## [2.3.0] — 2026-07-17
+
+### Added
+
+- **CDDL schemas** (`spec/cddl/`): Formal schema definitions for CPL audit entries
+  (`cpl-entry.cddl`), WexState sealed configs (`wexstate.cddl`), and 3CP tool
+  provenance attestations (`tool-attestation.cddl`). These are both design
+  artifacts and the foundation for conformance testing.
+  ([spec/cddl/](spec/cddl/))
+
+- **CBOR deterministic encoding** in CPL canonicalization: `canonicalConfig()` now
+  uses CBOR Core Deterministic Encoding (RFC 8949 §4.2.3) via
+  `github.com/fxamacker/cbor/v2` instead of `encoding/json`. This guarantees
+  byte-identical serialization across implementations for the same semantic data.
+  (`internal/cpl/hash.go`, `internal/cpl/cbor.go`)
+
+- **WexState v2** (`version: "2"`): `SealMessage()` now produces CBOR
+  deterministic bytes instead of `\n`-separated text. The `.wexstate` file format
+  remains YAML for human readability; only the signed message changes. Timestamps
+  use CBOR RFC3339 encoding. (`pkg/trust/wexstate.go`, `pkg/trust/wexstate_cbor.go`)
+
+- **`pkg/attest/` — Tool Attestation package**: Defines 3CP tool provenance
+  envelopes with CBOR deterministic signing and verification. New `ToolAttestation`
+  struct carries tool identity, input/output hashes, config hash, and timestamp.
+  `SignedAttestation` wraps the attestation with Ed25519 signatures.
+  (`pkg/attest/attestation.go`, `spec/cddl/tool-attestation.cddl`)
+
+- **WexState v1→v2 fallback**: `VerifySeal` tries CBOR deterministic verification
+  first, falls back to legacy `\n`-separated format for v1 states. This enables
+  safe migration without breaking existing `.wexstate` files. (`pkg/trust/seal.go`)
+
+- **`IsVersion2()` method** on WexState for programmatic version detection.
+  (`pkg/trust/wexstate.go`)
+
+- **`SealMessageV1()` legacy function**: Preserved for verification fallback.
+  (`pkg/trust/wexstate.go`)
+
+### Changed
+
+- **BREAKING**: `SealMessage()` now returns `([]byte, error)` instead of `[]byte`.
+  Callers updated: `SealConfig()` and `VerifySeal()` in `pkg/trust/seal.go`.
+
+- **BREAKING**: CPL config hash values changed due to CBOR deterministic encoding
+  replacing JSON. Existing CPL audit logs with `config_hash` computed before v2.3.0
+  will fail link verification if the config is re-hashed. Migrate existing audit
+  logs by re-hashing configs with the new canonicalizer.
+
+- **`go.mod`**: `github.com/fxamacker/cbor/v2 v2.9.0` promoted from indirect to
+  direct dependency.
+
+### Security
+
+- **Canonicalization hardening**: CBOR deterministic encoding resolves edge cases
+  that JSON canonicalization left open (float/int representation, unicode
+  normalization, map key ordering guarantees). The same logical config always
+  produces the same signed bytes across any CBOR implementation.
+
+- **3CP provenance attestation**: Signed tool attestation provides cryptographic
+  non-repudiation for the `converted_by` provenance chain, upgrading from a
+  best-effort string field to a verifiable cryptographically-bound envelope.
+  The `Anchorer.SubmitAttested()` method anchors hash + CBOR attestation.
+
+- **3CP protocol abstraction**: `Anchorer` interface is purely 3CP-agnostic.
+  Gleipnir is one backend among equals (embedded, grpc, noop). The attestation
+  format (`spec/cddl/tool-attestation.cddl`) is the canonical 3CP envelope,
+  independent of any specific implementation. (`pkg/provenance/anchorer.go`,
+  `pkg/provenance/factory.go`)
+
+### Migration Notes
+
+See `internal/doc/CBOR_MIGRATION_v2.3.0.md` for detailed migration instructions,
+including verifying test fixtures and updating CI pipelines.
+
+## [2.2.2] — 2026-07-06
+
+### Security (Cordyceps Hardening — 2026-06-29)
+
+- **CI-1 — Supply chain fix (release.yml)**: Syft installation replaced `curl | bash` with pinned binary download + SHA-256 checksum verification. Hash displayed in CI logs for PR diff visibility. ([PR #96](https://github.com/had-nu/wardex/pull/96))
+- **CI-2 — Unsigned dev images (docker.yml)**: Branch-triggered Docker images now use `dev-` namespace prefix and are signed immediately with cosign (removed tag-only gate). ([PR #97](https://github.com/had-nu/wardex/pull/97))
+- **CI-3 — Path traversal via symlink bypass**: Replaced `utils.SafePath` with `cli.ValidateInputPath`/`cli.ValidateOutputPath` using `filepath.EvalSymlinks` before containment check. Migrated 33 call sites across 19+ files. Fixed TOCTOU in `pkg/accept/accept.go` (validated path used for writes). Fixed gap in `cmd/evaluate/evaluate.go` (`--out-file` now validates before `os.Create`). 33 tests including symlink escape, null bytes, shell injection, pseudo-filesystems. ([PR #98](https://github.com/had-nu/wardex/pull/98))
+- **New `pkg/cli/pathguard.go`**: Central path validation package with `ValidateInputPath` (file reads) and `ValidateOutputPath` (file writes). Resolves symlinks via `filepath.EvalSymlinks` before containment check. Accepts `fs.ErrNotExist` for output paths (file not yet created). Checks pseudo-filesystems (`/proc/`, `/sys/`, `/dev/`) in output paths.
+
+### Added (Usability Improvements)
+
+- **`wardex trust list`**: List all keys in the trust store with status, role, and metadata. Table and JSON output formats. (`cmd/trust/trust_extended.go`)
+- **`wardex trust show <id>`**: Display detailed information for a specific trust key including revocation status and signatures. (`cmd/trust/trust_extended.go`)
+- **`wardex trust verify`**: Verify root signature validity and key status across the entire trust store. (`cmd/trust/trust_extended.go`)
+- **`wardex config show`**: Display configuration metadata including risk appetite, gate mode, CRA Art.14 status, state store status, and SHA-256 hash. (`cmd/configseal/show.go`)
+- **`wardex auth status`**: Show trust store integrity status with admin key and active/revoked key counts. (`cmd/auth/auth.go`)
+- **`wardex auth verify --actor`**: Verify actor permissions against the trust store, listing all permitted operations. (`cmd/auth/auth.go`)
+- **`wardex contract verify`**: Compute SHA-256 hash of contract file and optionally verify against expected hash. Shows file size and modification time. (`cmd/contract/verify.go`)
+- **`wardex assets inventory`**: Display ICT asset inventory with criticality, internet exposure, network zone, and owner. Table, JSON, and CSV output formats. (`cmd/assets/inventory.go`)
+- **`wardex hmac sign`**: Compute HMAC-SHA256 signature for file integrity verification using secret from environment variable. (`cmd/hmac/sign.go`)
+- **`wardex convert kev`**: Convert CISA KEV catalogue format to Wardex YAML format for use with evaluate command. (`cmd/convert/kev_cmd.go`)
+- **`wardex chain seal`**: Create SHA-256 chain seal of all artifacts in a directory, generating chain-seal.json manifest with file hashes and collection hash. (`cmd/chain/seal.go`)
+
+### Fixed
+
+- **`policy validate/list` — accept `.yaml`**: Now accepts both `*.yml` and `*.yaml` policy files. Previously only matched `*.yml`, causing confusion for users with `.yaml` files. (`internal/policy/loader.go`)
+- **`art14 verify` — clear error message**: When `WARDEX_ACCEPT_SECRET` is not set, now shows actionable instructions including how to generate a key with `openssl rand -base64 32`. (`cmd/art14/art14.go`)
+- **`audit verify-chain` — multi-segment support**: Added `--session-id` flag to filter entries by session ID. Audit logs with multiple segments (each starting with genesis) are now verified as independent chains. (`cmd/audit/verify_chain.go`)
+- **`state status/verify` — actionable instructions**: When state store is not initialized, now shows clear instructions to enable `state_store.enabled=true` in config. (`cmd/state/state.go`)
+
 ## [2.2.0] — 2026-06-25
 
 ### Added
