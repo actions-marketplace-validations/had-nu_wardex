@@ -13,7 +13,6 @@ import (
 	pathguard "github.com/had-nu/wardex/v2/pkg/cli"
 	"github.com/had-nu/wardex/v2/pkg/epss"
 	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/ui"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -37,32 +36,45 @@ var epssCmd = &cobra.Command{
 	Args:  cobra.ExactArgs(1),
 	Run: func(cmd *cobra.Command, args []string) {
 		inFile := args[0]
-
+		u := beginEnrichUI(cmd, inFile, outputFile)
+		u.report(1, "Loading configuration", "RUNNING", *configPathPtr)
 		cfg, err := config.Load(*configPathPtr)
 		if err != nil {
-			ui.Errorf("Error loading config from %s: %v", *configPathPtr, err)
+			u.report(1, "Loading configuration", "FAILED", err.Error())
+			fmt.Fprintf(cmd.ErrOrStderr(), "Error loading config from %s: %v\n", *configPathPtr, err)
 			exitFunc(1)
+			return
 		}
+		u.report(1, "Loading configuration", "DONE", "configuration loaded")
 
+		u.report(2, "Resolving signing secret", "RUNNING", "")
 		key, err := accept.ResolveSecret(*cfg)
 		if err != nil {
-			ui.Errorf("Missing or invalid WARDEX_SECRET. Enrichment non-repudiation requires a valid signature key.\n%v", err)
+			u.report(2, "Resolving signing secret", "FAILED", err.Error())
+			fmt.Fprintf(cmd.ErrOrStderr(), "Missing or invalid WARDEX_ACCEPT_SECRET. Enrichment non-repudiation requires a valid signature key.\n%v\n", err)
 			exitFunc(1)
+			return
 		}
+		u.report(2, "Resolving signing secret", "DONE", "secret available")
 
+		u.report(3, "Reading vulnerability file", "RUNNING", inFile)
 		vdata, err := pathguard.SafeReadFile(inFile)
 		if err != nil {
-			ui.Errorf("Failed to read vulnerability file: %v", err)
+			u.report(3, "Reading vulnerability file", "FAILED", err.Error())
+			fmt.Fprintf(cmd.ErrOrStderr(), "Failed to read vulnerability file: %v\n", err)
 			exitFunc(1)
+			return
 		}
-
 		var vulnsFormat struct {
 			Vulnerabilities []model.Vulnerability `yaml:"vulnerabilities"`
 		}
 		if err := yaml.Unmarshal(vdata, &vulnsFormat); err != nil {
-			ui.Errorf("Failed to parse vulnerabilities: %v", err)
+			u.report(3, "Reading vulnerability file", "FAILED", err.Error())
+			fmt.Fprintf(cmd.ErrOrStderr(), "Failed to parse vulnerabilities: %v\n", err)
 			exitFunc(1)
+			return
 		}
+		u.report(3, "Reading vulnerability file", "DONE", fmt.Sprintf("%d records", len(vulnsFormat.Vulnerabilities)))
 
 		var cvesToFetch []string
 		for _, v := range vulnsFormat.Vulnerabilities {
@@ -70,55 +82,67 @@ var epssCmd = &cobra.Command{
 				cvesToFetch = append(cvesToFetch, v.CVEID)
 			}
 		}
-
 		if len(cvesToFetch) == 0 {
-			fmt.Println("[INFO] No missing EPSS scores found in the input file.")
+			u.report(4, "Checking EPSS coverage", "DONE", "no missing scores")
+			if u.dashboardEnabled() {
+				u.render(0)
+			} else {
+				fmt.Fprintln(u.output, "[INFO] No missing EPSS scores found in the input file.")
+			}
 			exitFunc(0)
+			return
 		}
 
-		fmt.Printf("[INFO] Fetching EPSS scores for %d vulnerabilities from api.first.org...\n", len(cvesToFetch))
-
+		u.report(4, "Fetching EPSS scores", "RUNNING", fmt.Sprintf("%d CVE(s)", len(cvesToFetch)))
 		scores, provenance, err := epss.FetchScores(cmd.Context(), cvesToFetch)
 		if err != nil {
-			ui.Errorf("First.org API query failed: %v", err)
+			u.report(4, "Fetching EPSS scores", "FAILED", err.Error())
+			fmt.Fprintf(cmd.ErrOrStderr(), "First.org API query failed: %v\n", err)
 			exitFunc(1)
+			return
 		}
+		u.report(4, "Fetching EPSS scores", "DONE", fmt.Sprintf("%d score(s)", len(scores)))
 
-		fmt.Printf("[INFO] Received %d scores. Signing enrichment record...\n", len(scores))
-
+		u.report(5, "Signing enrichment record", "RUNNING", "")
 		var enrichments []model.EPSSEnrichment
 		for cve, score := range scores {
-			enrichments = append(enrichments, model.EPSSEnrichment{
-				CVE:   cve,
-				Score: score,
-			})
+			enrichments = append(enrichments, model.EPSSEnrichment{CVE: cve, Score: score})
 		}
-
 		outFormat := model.EPSSEnrichmentFile{
 			Enrichments: enrichments,
 			Provenance:  provenance,
 			GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		}
-
 		sig, err := epss.Sign(outFormat, key)
 		if err != nil {
-			ui.Errorf("Failed to sign EPSS payload: %v", err)
+			u.report(5, "Signing enrichment record", "FAILED", err.Error())
+			fmt.Fprintf(cmd.ErrOrStderr(), "Failed to sign EPSS payload: %v\n", err)
 			exitFunc(1)
+			return
 		}
 		outFormat.Signature = sig
+		u.report(5, "Signing enrichment record", "DONE", "signature ready")
 
+		u.report(6, "Writing enrichment file", "RUNNING", outputFile)
 		outData, err := yaml.Marshal(&outFormat)
 		if err != nil {
-			ui.Errorf("Failed to generate yaml: %v", err)
+			u.report(6, "Writing enrichment file", "FAILED", err.Error())
+			fmt.Fprintf(cmd.ErrOrStderr(), "Failed to generate yaml: %v\n", err)
 			exitFunc(1)
+			return
 		}
-
-		if err := os.WriteFile(outputFile, outData, 0600); err != nil {
-			ui.Errorf("Failed to write %s: %v", outputFile, err)
+		if err := pathguard.SafeWriteFile(outputFile, outData); err != nil {
+			u.report(6, "Writing enrichment file", "FAILED", err.Error())
+			fmt.Fprintf(cmd.ErrOrStderr(), "Failed to write %s: %v\n", outputFile, err)
 			exitFunc(1)
+			return
 		}
-
-		fmt.Printf("[PASS] Cryptographically signed enrichment written to %s.\n", outputFile)
+		u.report(6, "Writing enrichment file", "DONE", outputFile)
+		if u.dashboardEnabled() {
+			u.render(len(scores))
+		} else {
+			fmt.Fprintf(u.output, "[PASS] Cryptographically signed enrichment written to %s.\n", outputFile)
+		}
 	},
 }
 

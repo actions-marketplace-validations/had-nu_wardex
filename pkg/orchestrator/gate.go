@@ -27,11 +27,18 @@ import (
 	"github.com/had-nu/wardex/v2/pkg/trust"
 	"github.com/had-nu/wardex/v2/pkg/ui"
 	"github.com/had-nu/wardex/v2/pkg/utils"
+	"github.com/had-nu/wardex/v2/pkg/versionregistry"
 	"gopkg.in/yaml.v3"
 )
 
 // GateOptions carries the `wardex evaluate` command's flag values into the
 // gate evaluation pipeline.
+type GateOutcome struct {
+	ExitCode int
+	Report   *model.GateReport
+	Detail   string
+}
+
 type GateOptions struct {
 	ConfigPath   string
 	ProfileName  string
@@ -50,12 +57,57 @@ type GateOptions struct {
 	Logger       *slog.Logger
 	Stderr       io.Writer
 	Stdout       io.Writer
+	Progress     ui.ProgressReporter
+	OnResult     func(model.GateReport)
+	// OnOutcome receives the final gate outcome on every return path,
+	// including configuration, evidence, and policy failures.
+	OnOutcome func(GateOutcome)
+	// ReleaseSeal (L4): when ReleaseVersion is set, the gate runs in
+	// release-seal mode and PolicyRef is required.
+	ReleaseVersion string
+	PolicyRef      string
+	// GateClass (L3): risk class pr|deploy|nightly. Empty selects deploy
+	// (current behaviour); each class adjusts exam severities.
+	GateClass string
+	// ForcedUpgrade (L7) arms the regulatory-deadline gate via flag even when
+	// the (sealed) config does not enable it.
+	ForcedUpgrade bool
+	// ForcedUpgradeState overrides the tripwire counter file path (default:
+	// <state-store-dir>/forced_upgrade.json).
+	ForcedUpgradeState string
 }
+
+// gateOutputFormats is the set of formats the gate path can emit. It is a
+// strict subset of report.SupportedFormats: the gate writes markdown, JSON and
+// CSV only, so accepting a report-only format here would produce no output.
+var gateOutputFormats = map[string]bool{"markdown": true, "json": true, "csv": true}
+
+const gateFormatList = "markdown|json|csv"
 
 // RunGate executes the release-gate evaluation flow previously owned by
 // cmd/evaluate. It returns the process exit code to apply and an error for
 // input failures that the caller should surface. It never calls os.Exit.
-func RunGate(ctx context.Context, opts GateOptions) (int, error) {
+func RunGate(ctx context.Context, opts GateOptions) (exitCode int, runErr error) {
+	var finalReport *model.GateReport
+	outcomeDetail := ""
+	defer func() {
+		if opts.OnOutcome == nil {
+			return
+		}
+		outcomeCode := exitCode
+		detail := ""
+		if runErr != nil {
+			detail = runErr.Error()
+			if outcomeCode == exitcodes.OK {
+				outcomeCode = exitcodes.GenericError
+			}
+		} else if outcomeDetail != "" {
+			detail = outcomeDetail
+		} else {
+			detail = gateOutcomeDetail(outcomeCode)
+		}
+		opts.OnOutcome(GateOutcome{ExitCode: outcomeCode, Report: finalReport, Detail: detail})
+	}()
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
@@ -65,11 +117,42 @@ func RunGate(ctx context.Context, opts GateOptions) (int, error) {
 	if opts.Stdout == nil {
 		opts.Stdout = io.Discard
 	}
+	if opts.Progress == nil {
+		opts.Progress = ui.NoopProgressReporter{}
+	}
+	opts.OutputFormat = strings.ToLower(strings.TrimSpace(opts.OutputFormat))
+	if opts.OutputFormat != "" && !gateOutputFormats[opts.OutputFormat] {
+		fmt.Fprintf(opts.Stderr, "Error: unsupported gate output format %q (use %s)\n", opts.OutputFormat, gateFormatList)
+		return exitcodes.GenericError, nil
+	}
+	reportProgress := func(number int, name, status, detail string) {
+		opts.Progress.Report(ui.PhaseEvent{
+			Number: number,
+			Name:   name,
+			Status: status,
+			Detail: detail,
+		})
+	}
 
+	reportProgress(1, "Loading gate configuration", "RUNNING", "")
 	cfg, err := loadGateConfig(ctx, opts)
 	if err != nil {
+		reportProgress(1, "Loading gate configuration", "FAILED", err.Error())
 		fmt.Fprintf(opts.Stderr, "Error: %v\n", err)
 		return exitcodes.IntegrityFailure, nil
+	}
+	reportProgress(1, "Loading gate configuration", "DONE", "configuration loaded")
+
+	reportProgress(2, "Resolving gate policy", "RUNNING", "")
+	class, err := resolveClassProfile(opts.GateClass, cfg)
+	if err != nil {
+		reportProgress(2, "Resolving gate policy", "FAILED", err.Error())
+		fmt.Fprintf(opts.Stderr, "Error: %v\n", err)
+		return exitcodes.GenericError, nil
+	}
+	reportProgress(2, "Resolving gate policy", "DONE", class.name)
+	if opts.GateClass != "" {
+		fmt.Fprintf(opts.Stderr, "[INFO] Gate class: %s\n", opts.GateClass)
 	}
 
 	if !cfg.ReleaseGate.Enabled {
@@ -78,12 +161,34 @@ func RunGate(ctx context.Context, opts GateOptions) (int, error) {
 
 	if opts.Strict {
 		if _, err := accept.ConfigHash(opts.ConfigPath); err != nil {
-			fmt.Fprintf(opts.Stderr, "[STRICT ENFORCEMENT] config hash computation failed: %v\n", err)
-			return exitcodes.IntegrityFailure, nil
+			msg := fmt.Sprintf("[STRICT ENFORCEMENT] config hash computation failed: %v\n", err)
+			switch class.integrity {
+			case severityBlock:
+				fmt.Fprintf(opts.Stderr, "%s", msg)
+				return exitcodes.IntegrityFailure, nil
+			case severityAdvisory:
+				fmt.Fprintf(opts.Stderr, "%s[ADVISORY] class %q tolerates integrity gaps; continuing.\n", msg, class.name)
+			default:
+				fmt.Fprintf(opts.Stderr, "[%s] integrity exam off; strict config hash gap reported.\n", class.name)
+			}
 		}
 	}
 
+	releaseSeal := opts.ReleaseVersion != ""
+	if releaseSeal && opts.PolicyRef == "" {
+		fmt.Fprintf(opts.Stderr, "Error: --policy-ref is required in release-seal mode (with --release-version)\n")
+		return exitcodes.GenericError, nil
+	}
+	if !releaseSeal && opts.PolicyRef != "" {
+		fmt.Fprintf(opts.Stderr, "Error: --release-version is required when --policy-ref is set\n")
+		return exitcodes.GenericError, nil
+	}
+
+	fu := newForcedUpgrade(ctx, opts, cfg)
+
+	reportProgress(3, "Loading evidence", "RUNNING", "")
 	if _, err := ingestion.LoadMany(opts.Controls); err != nil {
+		reportProgress(3, "Loading evidence", "FAILED", err.Error())
 		return exitcodes.OK, fmt.Errorf("evaluate: load controls: %w", err)
 	}
 
@@ -98,33 +203,71 @@ func RunGate(ctx context.Context, opts GateOptions) (int, error) {
 
 	vulns, evidenceHash, err := loadEvidence(opts)
 	if err != nil {
+		reportProgress(3, "Loading evidence", "FAILED", err.Error())
 		return exitcodes.OK, fmt.Errorf("evaluate: %w", err)
 	}
+	reportProgress(3, "Loading evidence", "DONE", fmt.Sprintf("%d vulnerability record(s)", len(vulns)))
 
-	if code := handleActiveExploitation(ctx, opts, cfg, vulns, evidenceHash); code >= 0 {
+	if code := handleActiveExploitation(ctx, opts, cfg, vulns, evidenceHash, class); code >= 0 {
+		outcomeDetail = "active exploitation detected"
+		reportProgress(3, "Loading evidence", "DONE", "active exploitation policy applied")
 		return code, nil
 	}
 
+	reportProgress(4, "Applying risk policy", "RUNNING", "")
 	vulns = gate.FilterAccepted(vulns, cfg, opts.ConfigPath, opts.Stderr)
 	vulns = gate.ApplyEPSSEnrichment(vulns, cfg, opts.EPSSEnrich, opts.Stderr)
+	reportProgress(4, "Applying risk policy", "DONE", fmt.Sprintf("%d vulnerability record(s)", len(vulns)))
 
+	freshnessAdvisory := false
 	if missing := findMissingEPSS(vulns); len(missing) > 0 {
-		fmt.Fprintf(opts.Stderr, "\n[BLOCK] %d vulnerabilities lack real EPSS probability scores.\n", len(missing))
-		fmt.Fprintf(opts.Stderr, "        CVEs: %s\n", strings.Join(missing, ", "))
-		fmt.Fprintf(opts.Stderr, "        CRA Article 14 requires accurate vulnerability assessment.\n")
-		fmt.Fprintf(opts.Stderr, "        Run 'wardex enrich epss <evidence-file>' to fetch and sign scores,\n")
-		fmt.Fprintf(opts.Stderr, "        then pass the enrichment file with --epss-enrichment.\n\n")
-		return exitcodes.ComplianceFail, nil
+		if fu != nil {
+			// L7: under forced_upgrade, missing EPSS means the release cannot be
+			// attested — a hard block while armed. The tripwire disarms after N
+			// consecutive refresh failures (P11): evidence absence never freezes
+			// the pipeline forever, so we fall through to the class exam.
+			if stillArmed := fu.failure(); stillArmed {
+				fmt.Fprintf(opts.Stderr, "\n[BLOCK] forced_upgrade: %d vulnerabilities lack EPSS probability scores — the release cannot be attested.\n", len(missing))
+				fmt.Fprintf(opts.Stderr, "        Run 'wardex enrich epss %s' and retry with --epss-enrichment.\n", opts.GateFile)
+				fmt.Fprintf(opts.Stderr, "        Tripwire %d of %d: disarms after %d consecutive failures.\n\n",
+					fu.consecutive, fu.tripwireN, fu.tripwireN)
+				return exitcodes.GateBlocked, nil
+			}
+		}
+		switch class.freshness {
+		case severityBlock:
+			fmt.Fprintf(opts.Stderr, "\n[BLOCK] %d vulnerabilities lack real EPSS probability scores.\n", len(missing))
+			fmt.Fprintf(opts.Stderr, "        CVEs: %s\n", strings.Join(missing, ", "))
+			fmt.Fprintf(opts.Stderr, "        CRA Article 14 requires accurate vulnerability assessment.\n")
+			fmt.Fprintf(opts.Stderr, "        Run 'wardex enrich epss <evidence-file>' to fetch and sign scores,\n")
+			fmt.Fprintf(opts.Stderr, "        then pass the enrichment file with --epss-enrichment.\n\n")
+			return exitcodes.ComplianceFail, nil
+		case severityAdvisory:
+			freshnessAdvisory = true
+			fmt.Fprintf(opts.Stderr, "\n[ADVISORY] %d vulnerabilities lack real EPSS probability scores (exit 6).\n", len(missing))
+			fmt.Fprintf(opts.Stderr, "           CVEs: %s\n", strings.Join(missing, ", "))
+			fmt.Fprintf(opts.Stderr, "           Class %q treats freshness as advisory; refresh evidence via 'wardex enrich epss'.\n\n", class.name)
+		default:
+			fmt.Fprintf(opts.Stderr, "[%s] freshness exam off; %d vulnerabilities lack EPSS scores (reported).\n", class.name, len(missing))
+		}
+	} else if fu != nil {
+		fu.success()
 	}
 
+	reportProgress(5, "Evaluating release decisions", "RUNNING", "")
 	gateReport := rg.Evaluate(vulns)
-	suppressTable := opts.OutputFormat != "markdown" && opts.OutFile == "stdout"
+	finalReport = &gateReport
+	reportProgress(5, "Evaluating release decisions", "DONE", strings.ToUpper(string(gateReport.OverallDecision)))
+	suppressTable := opts.OnResult != nil || opts.OnOutcome != nil || (opts.OutputFormat != "markdown" && opts.OutFile == "stdout")
 	if !suppressTable {
 		renderGateTable(opts.Stdout, gateReport, cfg.ReleaseGate.RiskAppetite, cfg.ReleaseGate.WarnAbove)
 	}
 
 	if gateReport.OverallDecision == model.DecisionWarn && !suppressTable {
 		fmt.Fprintf(opts.Stderr, "WARNING: Risk threshold exceeded WarnAbove for %d vulnerability(ies).\n", gateReport.WarnCount)
+	}
+	if opts.OnResult != nil {
+		opts.OnResult(gateReport)
 	}
 
 	logPath := gate.ResolveLogPath(cfg, opts.GateLogPath)
@@ -144,8 +287,20 @@ func RunGate(ctx context.Context, opts GateOptions) (int, error) {
 	}
 
 	if gateReport.OverallDecision == model.DecisionBlock {
+		if class.policy == severityOff {
+			fmt.Fprintf(opts.Stderr, "\n[%s] policy exam off — gate decision was BLOCK but class %q only reports.\n",
+				strings.ToUpper(class.name), class.name)
+			if freshnessAdvisory {
+				return exitcodes.FreshnessAdvisory, nil
+			}
+			return exitcodes.OK, nil
+		}
 		hintMissingEPSS(opts, vulns)
 		return exitcodes.GateBlocked, nil
+	}
+
+	if freshnessAdvisory {
+		return exitcodes.FreshnessAdvisory, nil
 	}
 
 	return exitcodes.OK, nil
@@ -211,11 +366,42 @@ func loadGateConfig(ctx context.Context, opts GateOptions) (*config.Config, erro
 	return cfg, nil
 }
 
+func gateOutcomeDetail(code int) string {
+	switch code {
+	case exitcodes.OK:
+		return "gate passed"
+	case exitcodes.IntegrityFailure:
+		return "integrity verification failed"
+	case exitcodes.StoreInconsistent:
+		return "acceptance store is inconsistent"
+	case exitcodes.ExpiringSoon:
+		return "an acceptance is expiring soon"
+	case exitcodes.FreshnessAdvisory:
+		return "freshness advisory"
+	case exitcodes.GateBlocked:
+		return "release gate blocked"
+	case exitcodes.ComplianceFail:
+		return "compliance threshold failed"
+	case exitcodes.ActivelyExploited:
+		return "active exploitation detected"
+	case exitcodes.DuplicateRelease:
+		return "release version already sealed"
+	default:
+		return fmt.Sprintf("gate exited with code %d", code)
+	}
+}
+
 // isCI detects common CI environment variables.
 func isCI() bool {
-	ciVars := []string{"CI", "GITHUB_ACTIONS", "GITLAB_CI", "JENKINS_URL", "BUILDKITE", "CIRCLECI"}
+	ciVars := []string{
+		"CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "GITEA_ACTIONS",
+		"BUILDKITE", "CIRCLECI", "TRAVIS", "APPVEYOR", "TF_BUILD", "CODEBUILD_BUILD_ARN",
+		"CODEBUILD_BUILD_ID", "TEAMCITY_VERSION", "JENKINS_URL", "HUDSON_URL",
+		"BITBUCKET_BUILD_NUMBER", "DRONE", "WOODPECKER_CI", "CIRRUS_CI", "SEMAPHORE",
+	}
 	for _, v := range ciVars {
-		if strings.TrimSpace(os.Getenv(v)) != "" {
+		value := strings.ToLower(strings.TrimSpace(os.Getenv(v)))
+		if value != "" && value != "0" && value != "false" && value != "no" && value != "off" && value != "disabled" {
 			return true
 		}
 	}
@@ -250,6 +436,9 @@ func collectCLIOverrides(opts GateOptions) map[string]string {
 	}
 	if opts.ProfileName != "" {
 		overrides["profile"] = opts.ProfileName
+	}
+	if opts.ForcedUpgrade {
+		overrides["forced-upgrade"] = "true"
 	}
 	if opts.Strict {
 		overrides["strict"] = "true"
@@ -287,7 +476,7 @@ func loadEvidence(opts GateOptions) ([]model.Vulnerability, string, error) {
 // handleActiveExploitation checks for actively exploited CVEs and handles
 // Article 14 notification. Returns the exit code to use (>= 0) or -1 if no
 // active exploitation was found and evaluation should continue.
-func handleActiveExploitation(ctx context.Context, opts GateOptions, cfg *config.Config, vulns []model.Vulnerability, evidenceHash string) int {
+func handleActiveExploitation(ctx context.Context, opts GateOptions, cfg *config.Config, vulns []model.Vulnerability, evidenceHash string, class classProfile) int {
 	var activelyExploited []model.Vulnerability
 	for _, v := range vulns {
 		if v.ActivelyExploited {
@@ -296,6 +485,19 @@ func handleActiveExploitation(ctx context.Context, opts GateOptions, cfg *config
 	}
 
 	if len(activelyExploited) == 0 {
+		return -1
+	}
+
+	cves := make([]string, 0, len(activelyExploited))
+	for _, v := range activelyExploited {
+		cves = append(cves, v.CVEID)
+	}
+
+	// Non-blocking classes (pr, nightly) report active exploitation but do not
+	// treat it as a release-stopping event: no mandatory artefact, no exit 12.
+	if class.activeExploit != severityBlock {
+		fmt.Fprintf(opts.Stderr, "[%s] active exploitation reported for CVE(s): %s (no hard stop for class %q; Article 14 expects dedicated monitoring)\n",
+			strings.ToUpper(class.name), strings.Join(cves, ", "), class.name)
 		return -1
 	}
 
@@ -320,11 +522,6 @@ func handleActiveExploitation(ctx context.Context, opts GateOptions, cfg *config
 				}
 			}
 		}
-	}
-
-	cves := make([]string, 0, len(activelyExploited))
-	for _, v := range activelyExploited {
-		cves = append(cves, v.CVEID)
 	}
 
 	if opts.DryRun {
@@ -387,6 +584,7 @@ func handleActiveExploitation(ctx context.Context, opts GateOptions, cfg *config
 	auditEntry := model.AuditEntry{
 		Timestamp:                     time.Now().UTC(),
 		Event:                         "active-exploit.detected",
+		CplSchemaVersion:              config.CurrentConfigSchemaVersion,
 		ConfigHash:                    configHash,
 		CliOverrides:                  collectCLIOverrides(opts),
 		EvidenceHash:                  evidenceHash,
@@ -397,12 +595,14 @@ func handleActiveExploitation(ctx context.Context, opts GateOptions, cfg *config
 		Art14DeadlineEarlyWarning:     earlyWarningDeadline,
 		Art14DeadlineNotification:     notificationDeadline,
 		Art14NotificationArtefactPath: artefactPath,
+		ReleaseVersion:                opts.ReleaseVersion,
+		PolicyRef:                     opts.PolicyRef,
 	}
 
 	if err := accept.ChainedAuditLog(logPath, auditEntry); err != nil {
 		fmt.Fprintf(opts.Stderr, "Warning: failed to write gate audit log: %v\n", err)
 	} else {
-		fmt.Fprintf(opts.Stderr, "[INFO] Gate decision logged (chained) → %s\n", logPath)
+		fmt.Fprintf(opts.Stderr, "[INFO] Gate decision logged (chained) -> %s\n", logPath)
 	}
 
 	gate.ForwardAuditEntry(ctx, cfg, auditEntry, opts.Stderr)
@@ -467,10 +667,12 @@ func renderGateTable(w io.Writer, report model.GateReport, riskApp, warnAbove fl
 		)
 	}
 	t.Render(w)
-	fmt.Fprintf(w, "\n%s  Gate Maturity: Level %d\n\n",
-		ui.Colorize("Overall Decision: "+strings.ToUpper(string(report.OverallDecision)), ui.Bold),
-		report.GateMaturityLevel,
-	)
+	decision := "Overall Decision: " + strings.ToUpper(string(report.OverallDecision))
+	profile := ui.DetectProfile(w)
+	if profile.Interactive && profile.ColorDepth != ui.ColorNone {
+		decision = ui.Colorize(decision, ui.Bold)
+	}
+	fmt.Fprintf(w, "\n%s  Gate Maturity: Level %d\n\n", decision, report.GateMaturityLevel)
 }
 
 // gateLabel returns the ANSI color and label for a gate decision.
@@ -520,24 +722,56 @@ func dryRunGate(opts GateOptions, report model.GateReport, logPath string) int {
 func writeGateAuditLog(ctx context.Context, opts GateOptions, logPath string, cfg *config.Config, report model.GateReport, evidenceHash string, vulns []model.Vulnerability) {
 	configHash, _ := accept.ConfigHash(opts.ConfigPath)
 	entry := model.AuditEntry{
-		Timestamp:       time.Now().UTC(),
-		Event:           "gate.evaluated",
-		ConfigHash:      configHash,
-		CliOverrides:    collectCLIOverrides(opts),
-		EvidenceHash:    evidenceHash,
-		OverallDecision: report.OverallDecision,
-		Risk:            report.HighestRisk,
-		Status:          string(report.OverallDecision),
-		Detail:          fmt.Sprintf("%d vulnerabilities evaluated; %d blocked, %d warned", len(vulns), report.BlockedCount, report.WarnCount),
+		Timestamp:        time.Now().UTC(),
+		Event:            "gate.evaluated",
+		CplSchemaVersion: config.CurrentConfigSchemaVersion,
+		ConfigHash:       configHash,
+		CliOverrides:     collectCLIOverrides(opts),
+		EvidenceHash:     evidenceHash,
+		OverallDecision:  report.OverallDecision,
+		Risk:             report.HighestRisk,
+		Status:           string(report.OverallDecision),
+		Detail:           fmt.Sprintf("%d vulnerabilities evaluated; %d blocked, %d warned", len(vulns), report.BlockedCount, report.WarnCount),
+		ReleaseVersion:   opts.ReleaseVersion,
+		PolicyRef:        opts.PolicyRef,
 	}
 
 	if err := accept.ChainedAuditLog(logPath, entry); err != nil {
 		fmt.Fprintf(opts.Stderr, "Warning: failed to write gate audit log: %v\n", err)
 	} else {
-		fmt.Fprintf(opts.Stderr, "[INFO] Gate decision logged (chained) → %s\n", logPath)
+		fmt.Fprintf(opts.Stderr, "[INFO] Gate decision logged (chained) -> %s\n", logPath)
+		recordReleaseSeal(opts, logPath, entry)
 	}
 
 	gate.ForwardAuditEntry(ctx, cfg, entry, opts.Stderr)
+}
+
+// recordReleaseSeal maintains the derived release-version registry when the
+// gate runs in release-seal mode. The index is best-effort: a stale or missing
+// index never blocks the seal — check-version rebuilds it from the chain.
+func recordReleaseSeal(opts GateOptions, logPath string, entry model.AuditEntry) {
+	if entry.ReleaseVersion == "" {
+		return
+	}
+	reg, err := versionregistry.Load(logPath)
+	if err != nil {
+		fmt.Fprintf(opts.Stderr, "Warning: version registry unreadable (%v); will rebuild from chain on check-version\n", err)
+		reg = versionregistry.New()
+	}
+	lastHash, err := accept.LastEntryHash(logPath)
+	if err != nil {
+		fmt.Fprintf(opts.Stderr, "Warning: cannot record release seal in registry: %v\n", err)
+		return
+	}
+	reg.Add(versionregistry.ReleaseInfo{
+		Version:   entry.ReleaseVersion,
+		PolicyRef: entry.PolicyRef,
+		SealedAt:  entry.Timestamp,
+		EntryHash: lastHash,
+	}, lastHash)
+	if err := reg.Save(logPath); err != nil {
+		fmt.Fprintf(opts.Stderr, "Warning: cannot save version registry: %v\n", err)
+	}
 }
 
 // recordStateStore records the decision to the persistent state store and optionally shows trend.
@@ -567,7 +801,7 @@ func recordStateStore(opts GateOptions, cfg *config.Config, report model.GateRep
 	if err := store.RecordDecision(report.OverallDecision, report.HighestRisk, vulnCount, activeAccepts, nil); err != nil {
 		fmt.Fprintf(opts.Stderr, "[WARN] Failed to record decision to state store: %v\n", err)
 	} else {
-		fmt.Fprintf(opts.Stderr, "[INFO] Decision recorded to state store → %s\n", stateDir)
+		fmt.Fprintf(opts.Stderr, "[INFO] Decision recorded to state store -> %s\n", stateDir)
 	}
 
 	if opts.ShowTrend {
@@ -586,7 +820,10 @@ func writeStructuredOutput(opts GateOptions, report model.GateReport) int {
 		return exitcodes.OK
 	}
 
-	dest := os.Stdout
+	dest := opts.Stdout
+	if dest == nil {
+		dest = io.Discard
+	}
 	if opts.OutFile != "stdout" {
 		safeOutPath, err := pathguard.SafeOutputPath(opts.OutFile)
 		if err != nil {
@@ -614,6 +851,12 @@ func writeStructuredOutput(opts GateOptions, report model.GateReport) int {
 		if code := writeCSVOutput(dest, opts, report); code != exitcodes.OK {
 			return code
 		}
+	default:
+		// RunGate validates the format before reaching this switch, so an
+		// unhandled value would mean the validator and this switch disagree.
+		// Fail loudly rather than emitting an empty file.
+		fmt.Fprintf(opts.Stderr, "Error: gate output format %q is accepted but not implemented\n", opts.OutputFormat)
+		return exitcodes.GenericError
 	}
 	return exitcodes.OK
 }

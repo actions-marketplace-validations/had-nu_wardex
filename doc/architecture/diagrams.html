@@ -77,7 +77,7 @@
 <nav>
   <div class="logo">
     <h1>WARDEX</h1>
-    <span>Diagramas Arquitectonais v2.2.0</span>
+    <span>Diagramas Arquitectonais v2.6.0</span>
   </div>
   <div class="section-label">Diagramas</div>
   <ul>
@@ -692,7 +692,7 @@ graph TB
     end
 
     subgraph DOCKER_RUNTIME["Docker Runtime"]
-        BUILDER["golang:1.26-alpine<br/>(builder)"]
+        BUILDER["golang:1.27-alpine<br/>(builder)"]
         RUNTIME["distroless/static:nonroot<br/>(runtime)"]
         BUILDER --> RUNTIME
     end
@@ -738,9 +738,9 @@ graph LR
         E2 -->|"gera snapshot"| S2[".wardex_snapshot.json"]
         E3 -->|"gera snapshot"| S3[".wardex_snapshot.json"]
 
-        L1 -.->|"sem query"| X1["❌ Sem histórico"]
-        L2 -.->|"sem aggregate"| X2["❌ Sem trend"]
-        S1 -.->|"sem versionamento"| X3["❌ Sem rollback"]
+        L1 -.->|"sem query"| X1["Sem histórico"]
+        L2 -.->|"sem aggregate"| X2["Sem trend"]
+        S1 -.->|"sem versionamento"| X3["Sem rollback"]
     end
 
     subgraph PROPOSED["Estado Proposto — Com State Store"]

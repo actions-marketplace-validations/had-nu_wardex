@@ -51,12 +51,12 @@ func runConfigHash(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("reading config file: %w", err)
 	}
-
 	hash, err := cpl.ComputeConfigHash(raw, algo)
 	if err != nil {
 		return fmt.Errorf("compute hash: %w", err)
 	}
-
-	fmt.Fprintln(cmd.OutOrStdout(), hash)
-	return nil
+	// `config hash` is an interoperability command. Keep stdout as one
+	// deterministic machine-readable value and do not start a human session.
+	_, err = fmt.Fprintln(configCommandOutput(cmd), hash)
+	return err
 }

@@ -1,12 +1,15 @@
-<h1 align="center">Wardex — The CRA-Ready Release Gate for NIS2 &amp; DORA</h1>
-
 <div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="pkg/ui/wardex-shield-dark.png">
+  <img src="pkg/ui/wardex-shield.png" alt="Wardex symbol" width="256">
+</picture>
 
-![Wardex Lockup](pkg/ui/wardex-lockup.svg)
+<h1>WARDEX</h1>
+<p><strong>Auditable security and compliance decisions</strong></p>
+<p><em>Risk-based release governance for NIS2 · DORA · CRA · EU AI Act</em></p>
 
 [![Go](https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white)](https://go.dev/)
 [![Go Report Card](https://goreportcard.com/badge/github.com/had-nu/wardex?style=flat-square)](https://goreportcard.com/report/github.com/had-nu/wardex)
-[![Coverage](https://img.shields.io/badge/coverage-40%25-yellow?style=flat-square)](#)
 [![Docker](https://img.shields.io/badge/Docker-ghcr.io/had--nu/wardex-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/had-nu/wardex/pkgs/container/wardex)
 [![Helm](https://img.shields.io/badge/Helm-v0.1.0-0F1689?style=flat-square&logo=helm&logoColor=white)](deploy/helm/wardex/)
 [![GitHub Action](https://img.shields.io/badge/GitHub_Action-Wardex_Release_Gate-4A154B?style=flat-square&logo=githubactions&logoColor=white)](https://github.com/marketplace/actions/wardex-release-gate)
@@ -18,16 +21,20 @@
 
 </div>
 
+> **Current release:** `v2.6.1` · Go `1.27` · configuration schema `2`
+
 > [!IMPORTANT]
-> **CRA Article 14 (v2.0):** The Cyber Resilience Act's active exploitation notification obligations enter into force in September 2026. Wardex v2.0 implements the full path: CISA KEV catalogue correlation, a distinct exit code (`12`), an HMAC-SHA256 signed notification artefact, and a chained audit entry with the three regulatory deadlines. This path cannot be overridden by risk acceptances.
+> **CRA Article 14 (available since v2.0; maintained in v2.6.0):** The Cyber Resilience Act's active exploitation notification obligations enter into force in September 2026. The current path correlates the CISA KEV catalogue, uses exit code `12`, signs the artefact with HMAC-SHA256, and records the three regulatory deadlines. This path cannot be overridden by risk acceptances.
 >
-> **EU AI Act (v2.4.0):** The Artificial Intelligence Regulation (EU 2024/1689) is now available as a controls framework. 31 catalogued controls covering all key articles: prohibited practices, risk management, data governance, transparency, human oversight, accuracy/robustness/cybersecurity, provider and deployer obligations, GPAI, post-market monitoring, and incident reporting. Use `--framework eu_ai_act` to assess compliance.
+> **EU AI Act (available since v2.4.0; included in v2.6.0):** The Artificial Intelligence Regulation (EU 2024/1689) is available as a controls framework. Its 31 catalogued controls cover prohibited practices, risk management, data governance, transparency, human oversight, accuracy/robustness/cybersecurity, provider and deployer obligations, GPAI, post-market monitoring, and incident reporting. Use `--framework eu_ai_act` to assess compliance.
 
 ---
 
 Wardex is a CLI and Go library that turns security and compliance decisions into auditable evidence. Two independent modes — neither requires the other.
 
 **European positioning:** Wardex is built from the ground up for European regulations — NIS2, DORA, CRA, **EU AI Act** — and for the compliance standard emerging across the EU. Every release gate decision, every risk acceptance, every Art14 artefact is cryptographically sealed and recorded in a chained audit log that survives external audits.
+
+**Visual identity:** the promise, design tokens, and brand variants are documented in [BRANDING.md](doc/architecture/BRANDING.md).
 
 ---
 
@@ -43,7 +50,7 @@ The chained audit log is the heart of Wardex. Each entry is cryptographically li
        │                             │                             │
        ▼                             ▼                             ▼
   Config hash                 Config hash                   Config hash
-  (CPL v2.2)                  (CPL v2.2)                   (CPL v2.2)
+  (CPL schema v2)                  (CPL schema v2)                   (CPL schema v2)
 ```
 
 **What makes it tamper-proof:**
@@ -58,11 +65,68 @@ wardex audit verify-chain --audit-log wardex-gate-audit.log
 
 # Verify linkage with archived configurations
 wardex audit verify-link --audit-log wardex-gate-audit.log --config-archive ./configs/
+
+# Paginated SIEM export
+wardex audit export --audit-log wardex-gate-audit.log --format jsonl --limit 500
 ```
 
 ---
 
-## What's New — v2.4.0
+## What's New — v2.6.1 (2026-10-18)
+
+The current line is **v2.6.1** and remains compatible with legacy formats.
+
+**Deterministic reports and machine output boundaries:**
+- `wardex assess` produces the same report for the same evidence. Four lists gained
+  explicit sorting, because they were built by ranging over a map and Go
+  randomises map iteration. This affected the run-to-run comparison that
+  effectiveness assessment rests on.
+- `wardex completion <shell>` no longer prints the banner: the classifier compared
+  the command path for equality and never matched the subcommand.
+- `tools/check-attribution` fails a pull request that adds a `Co-authored-by`
+  trailer naming an assistant. `CONTRIBUTING.md` records that a trailer is
+  attribution and not authorisation, and that history is not rewritten to remove
+  one.
+
+**CPL chain and provenance (P0/L1/L4/L5):**
+- Explicit `config_schema_version: 2` and `cpl_schema_version`; the chain uses
+  canonical `previous_entry_hash`, and `wardex audit verify-chain` streams.
+- `wardex audit export --limit N [--cursor <sha256>] [--tail]` exports JSONL/CSV
+  for SIEM consumption with cursor pagination and metadata.
+- `wardex gate check-version --audit-log ... --version 2.6.0` prevents sealing
+  the same version twice (`13 = DuplicateRelease`). In release-seal mode,
+  `--release-version` requires `--policy-ref`.
+
+**Gate and evidence (L3/L7):**
+- `--gate-class pr|deploy|nightly` with `block|advisory|off` severities;
+  advisory-only freshness returns `6 = FreshnessAdvisory`.
+- `release_gate.forced_upgrade.{enabled,deadline,tripwire_failures}` and the
+  `--forced-upgrade` / `--forced-upgrade-state` flags activate the evidence
+  tripwire. State is stored in `.wardex/forced_upgrade.json`.
+
+**Keys and Article 14 (L2/L6):**
+- `wardex keygen --encrypt` creates `WARDEX-KEY-V1` envelopes (Argon2id +
+  AES-256-GCM); pass the passphrase with `--passphrase` or
+  `WARDEX_KEY_PASSPHRASE`. Legacy plaintext keyrings remain valid.
+- Article 14 artefacts carry `format_version` and `capabilities`; future
+  versions are rejected without a silent downgrade. Schemas live in
+  `spec/cddl/`.
+
+**Terminal UI (current main):**
+- TTY dashboards for evaluation, governance, and verification commands;
+  JSON/CSV/pipes/CI remain machine-oriented and undecorated.
+- `NO_COLOR`, `TERM=dumb`, `COLUMNS`, `CI`, `GITHUB_ACTIONS`, and `GITLAB_CI`
+  control the fallback. See
+  [`doc/architecture/TERMINAL_UI.md`](doc/architecture/TERMINAL_UI.md).
+
+**New exit codes:** `6 = FreshnessAdvisory` and `13 = DuplicateRelease`.
+
+> Design patterns in this release are inspired by the Nym ecosystem (Apache-2.0) —
+> used as a reference, with no code copied. See [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md).
+
+---
+
+## Historical foundation — v2.4.0
 
 **EU AI Act Framework (31 controls):**
 - Complete catalogue of Regulation (EU) 2024/1689: prohibited practices, risk management, data governance, technical documentation, transparency, human oversight, accuracy/robustness/cybersecurity, provider and deployer obligations, fundamental rights impact assessment, GPAI, post-market monitoring, incident reporting
@@ -78,15 +142,17 @@ wardex audit verify-link --audit-log wardex-gate-audit.log --config-archive ./co
 
 ---
 
-## Supported frameworks
+## Frameworks and workflows
 
-ISO/IEC 27001:2022 · SOC 2 · NIS 2 · DORA · CRA Article 14 · NIST CSF 2.0 · **EU AI Act**
+**Selectable frameworks:** ISO/IEC 27001:2022 · **EU AI Act** · **CRA** · **DORA** · **NIS 2** · **GDPR** · NIST CSF 2.0
+
+**Regulatory workflows:** CRA Article 14, risk acceptances, provenance, chained audit logs, and release governance.
 
 ```bash
 wardex assess controls.yaml --framework iso27001     # default
 wardex assess controls.yaml --framework nis2
 wardex assess controls.yaml --framework dora
-wardex assess controls.yaml --framework eu_ai_act    # new v2.4.0
+wardex assess controls.yaml --framework eu_ai_act
 ```
 
 ---
@@ -94,6 +160,10 @@ wardex assess controls.yaml --framework eu_ai_act    # new v2.4.0
 ## Installation
 
 ```bash
+# Current release
+go install github.com/had-nu/wardex/v2@v2.6.1
+
+# Latest published tag
 go install github.com/had-nu/wardex/v2@latest
 ```
 
@@ -109,7 +179,7 @@ cd wardex && make build
 ### Docker
 
 ```bash
-docker pull ghcr.io/had-nu/wardex:2.2.2
+docker pull ghcr.io/had-nu/wardex:2.6.0
 ```
 
 ### Helm (Kubernetes)
@@ -119,7 +189,7 @@ helm upgrade --install wardex deploy/helm/wardex/ \
   --set acceptSecret.value=$(openssl rand -hex 32)
 ```
 
-See [deploy/helm/wardex/](deploy/helm/wardex/) for the full chart reference.
+See [deploy/helm/wardex/](deploy/helm/wardex/) for the full chart reference. Chart `0.1.0` uses application `v2.6.0`.
 
 ---
 
@@ -134,17 +204,22 @@ wardex convert grype test/usability/grype-results.json > vulns.yaml
 # Evaluate with asset context
 wardex evaluate \
   --evidence vulns.yaml \
-  --config doc/examples/wardex-config.yaml
+  --config doc/examples/wardex-config.yaml \
+  test/testdata/documented-controls.yaml
 
 # Dry-run — preview without writing artefacts
-wardex evaluate --evidence vulns.yaml --config doc/examples/wardex-config.yaml --dry-run
+wardex evaluate --evidence vulns.yaml --config doc/examples/wardex-config.yaml \
+  test/testdata/documented-controls.yaml --dry-run
 ```
 
 ### 2. Generate and manage keys
 
 ```bash
-# Generate Ed25519 keypair for the trust system
+# Generate an Ed25519 keypair for the trust system
 wardex keygen
+
+# Optional: use instead of `keygen` to create an encrypted envelope
+WARDEX_KEY_PASSPHRASE="$(openssl rand -base64 32)" wardex keygen --encrypt
 
 # Key is created at ~/.crypto/trust/root.key
 # Public key is ~/.crypto/trust/root.key.pub (send to admin)
@@ -153,38 +228,74 @@ wardex keygen
 ### 3. Seal and verify provenance
 
 ```bash
-# Seal artifact directory with Gleipnir (v2.4.0+)
+# Seal artifact directory with Gleipnir (v2.6.1; compatible with v2.4.0+)
 wardex provenance seal \
   --dir ./dist \
   --output chain-seal.json \
-  --label "release-v2.4.0"
+  --label "release-v2.6.0"
 
 # Verify integrity
 wardex provenance verify <chain-hash>
 ```
 
-**Exit codes:** `0` ALLOW · `3` Tampered · `4` Store inconsistent · `10` BLOCK · `11` Gap · `12` Actively exploited
+**Exit codes:** `0` OK · `1` generic error · `3` integrity failure · `4` store inconsistent · `5` expiring soon · `6` freshness advisory · `10` BLOCK · `11` compliance failure · `12` active exploitation · `13` duplicate release
+
+---
+
+## Terminal UI
+
+When the destination is an interactive terminal, the evaluation commands, `art14`, `simulate`, `keygen`, `config`, `provenance`, `chain`, `hmac`, `audit`, `enrich`, `convert`, `assets`, `auth`, `contract`, `policy`, `state`, `gate`, `accept`, and `trust` render a text dashboard with:
+
+- product header and version;
+- effective session parameters;
+- real pipeline phases (`RUNNING`, `DONE`, `SKIPPED`, `FAILED`);
+- focused compliance-gap or release-gate decision cards;
+- coverage, severity, and release-gate summary.
+
+JSON, CSV, pipes, files, and CI output remain clean and undecorated. The shared renderer also controls tables, logs, and ASCII/Unicode profiles, sanitizes control characters, and masks sensitive fields as `[REDACTED]`. `audit export` remains machine-oriented and streaming to preserve JSONL/CSV and pagination metadata.
+
+Environment controls:
+
+- `NO_COLOR` — disable colours;
+- `TERM=dumb` — use the ASCII fallback;
+- `COLUMNS` — provide an alternative terminal width;
+- `CI`, `GITHUB_ACTIONS`, and `GITLAB_CI` — disable decorative output.
+
+See [`doc/architecture/TERMINAL_UI.md`](doc/architecture/TERMINAL_UI.md) for the complete layout specification.
 
 ---
 
 ## Command Reference
 
+The root command `wardex <inputs>` runs gap analysis; the subcommands below
+provide focused gate, governance, evidence, and verification operations.
+
 | Command | Description |
 |---------|-------------|
-| `wardex evaluate` | Evaluate vulnerabilities against the release gate |
-| `wardex assess` | Compliance gap analysis |
-| `wardex convert grype/sbom` | Convert scanner output to Wardex format |
-| `wardex enrich epss` | Enrich vulnerabilities with EPSS data |
-| `wardex accept request/verify/list` | Risk acceptance management |
-| `wardex art14 list/show/verify` | CRA Article 14 artefact lifecycle |
-| `wardex provenance seal/submit/verify/status` | Cryptographic provenance anchoring with Gleipnir |
-| `wardex config hash/seal` | CPL and sealed config |
-| `wardex audit verify-chain/verify-link` | Chained audit log verification |
-| `wardex trust init/add` | Trust store management |
-| `wardex keygen` | Ed25519 keypair generation |
-| `wardex pki init/issue` | PKI mode with Ed25519 CA |
-| `wardex policy show` | Show configured risk policy |
-| `wardex simulate` | Simulate gate decisions with historical data |
+| `wardex` | Gap analysis against a framework, with an optional release gate |
+| `wardex assess` | Compliance assessment with asset inventory and layer delta |
+| `wardex evaluate` | Release gate over a vulnerability evidence file |
+| `wardex aggregate` | Aggregate gate results into one decision |
+| `wardex convert grype/sbom/kev` | Convert third-party output to Wardex format |
+| `wardex enrich epss` | Fetch and sign missing EPSS scores |
+| `wardex accept` | Request, revoke, expiry, verify, and active-exploit acceptance workflows |
+| `wardex auth status/verify` | Trust-store status and actor permissions |
+| `wardex contract verify` | SHA-256 contract integrity verification |
+| `wardex policy` | `validate`, `list`, `add`, and `check-expiry` |
+| `wardex state` | Persistent `status`, `history`, `trend`, `dashboard`, `verify`, and `cleanup` |
+| `wardex gate check-version` | Duplicate-release guard; returns `13` for duplicates |
+| `wardex art14` | `list`, `show`, `mark-dispatched`, `finalize`, and `verify` |
+| `wardex provenance` | `seal`, `submit`, `attest`, `verify`, and `status` via 3CP |
+| `wardex config` | Configuration `hash`, `seal`, and `show` |
+| `wardex audit` | `verify-chain`, `verify-link`, and cursor-based SIEM `export` |
+| `wardex trust` | `init`, `add`, `revoke`, `list`, `show`, and `verify` |
+| `wardex keygen` | Ed25519 keypair generation, with optional `--encrypt` |
+| `wardex chain seal` | SHA-256 seal for artifacts |
+| `wardex hmac sign` | HMAC-SHA256 file signatures |
+| `wardex assets inventory` | ICT asset inventory |
+| `wardex simulate` | Interactive decision simulator |
+
+The shell also provides `wardex completion` for command completion.
 
 ---
 
@@ -194,11 +305,23 @@ wardex provenance verify <chain-hash>
 
 ```yaml
 # wardex-config.yaml
+config_schema_version: 2
 release_gate:
   enabled: true
   risk_appetite: 0.20
   warn_above: 0.12
-  mode: any               # "any" blocks if any vuln exceeds threshold; "aggregate" uses sum
+  mode: any               # "any" blocks per vulnerability; "aggregate" uses the sum
+  classes:
+    pr:
+      freshness: advisory
+    deploy:
+      freshness: block
+    nightly:
+      freshness: advisory
+  forced_upgrade:
+    enabled: false
+    deadline: "2026-09-24"
+    tripwire_failures: 5
   asset_context:
     criticality: 0.8
     internet_facing: true
@@ -210,12 +333,18 @@ release_gate:
 
 ### The same CVE, four contexts
 
+Risk heatmap: each cell shows the **risk score** (context exposure × EPSS) and the **gate decision** for the same CVEs in four contexts. The hotter the colour, the higher the score.
+
 | CVE | CVSS | EPSS | [BANK] | [SAAS] | [INFRA] | [HOSP] |
 |---|---|---|---|---|---|---|
-| Log4Shell | 10.0 | 0.94 | **1.41** `BLOCK` | **0.75** `BLOCK` | **1.41** `BLOCK` | **1.13** `BLOCK` |
-| xz backdoor | 10.0 | 0.86 | **1.29** `BLOCK` | **0.69** `BLOCK` | **1.29** `BLOCK` | **1.03** `BLOCK` |
-| curl SOCKS5 | 9.8 | 0.26 | **0.38** `BLOCK` | **0.20** `WARN` | **0.38** `BLOCK` | **0.31** `BLOCK` |
-| minimist | 9.8 | 0.01 | **0.01** `ALLOW` | **0.01** `ALLOW` | **0.01** `ALLOW` | **0.01** `ALLOW` |
+| Log4Shell | 10.0 | 0.94 | 🟥 **1.41 BLOCK** | 🟧 **0.75 BLOCK** | 🟥 **1.41 BLOCK** | 🟥 **1.13 BLOCK** |
+| xz backdoor | 10.0 | 0.86 | 🟥 **1.29 BLOCK** | 🟧 **0.69 BLOCK** | 🟥 **1.29 BLOCK** | 🟥 **1.03 BLOCK** |
+| curl SOCKS5 | 9.8 | 0.26 | 🟨 **0.38 BLOCK** | 🟨 **0.20 WARN** | 🟨 **0.38 BLOCK** | 🟨 **0.31 BLOCK** |
+| minimist | 9.8 | 0.01 | 🟩 **0.01 ALLOW** | 🟩 **0.01 ALLOW** | 🟩 **0.01 ALLOW** | 🟩 **0.01 ALLOW** |
+
+**Legend (score intensity):** 🟩 < 0.20 · 🟨 0.20–0.49 · 🟧 0.50–0.99 · 🟥 ≥ 1.00
+
+> There is no one-size-fits-all release decision: Log4Shell and the xz backdoor block in **every** context (high score under any exposure); curl SOCKS5 (EPSS 0.26) is **WARN at the risk-appetite edge on SaaS** (0.20) but **BLOCK** in banking/infra contexts; minimist is residual and passes everywhere. The heatmap shows how the same CVE aggregates different risk depending on exposure — which is why the gate is evaluated **per context**, not as "one decision for all".
 
 ### EPSS enrichment
 
@@ -234,12 +363,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Wardex
-        run: go install github.com/had-nu/wardex/v2@latest
+        run: go install github.com/had-nu/wardex/v2@v2.6.1
+      - name: Guard duplicate release
+        run: wardex gate check-version --audit-log wardex-gate-audit.log --version "${GITHUB_REF_NAME#v}"
       - name: Evaluate risk gate
         run: |
           wardex evaluate \
             --config .wardex/config.yaml \
             --evidence vulns.yaml \
+            --gate-class deploy \
             controls.yaml
 ```
 
@@ -293,7 +425,7 @@ See the [Governance Playbook](doc/operations/WARDEX_TRUST_PLAYBOOK.md) for the f
 
 ## EU AI Act (Artificial Intelligence Regulation)
 
-Regulation (EU) 2024/1689 — the EU AI Act — is available as a controls framework in Wardex v2.4.0. 31 catalogued controls covering all obligations applicable to high-risk AI systems, general-purpose AI models (GPAI), and prohibited practices.
+Regulation (EU) 2024/1689 — the EU AI Act — is available as a controls framework since v2.4.0 and is included in the current v2.6.0 CLI. Its 31 catalogued controls cover obligations applicable to high-risk AI systems, general-purpose AI models (GPAI), and prohibited practices.
 
 ### Controls by domain
 
@@ -332,10 +464,10 @@ Each release can be cryptographically sealed with the Gleipnir embedded consensu
 wardex provenance seal \
   --dir ./dist \
   --output chain-seal.json \
-  --label "wardex-v2.4.0-eu-ai-act"
+  --label "wardex-v2.6.0"
 
 # Anchor a tag commit
-wardex provenance submit $(git rev-parse v2.4.0) --label "git-tag-v2.4.0"
+wardex provenance submit $(git rev-parse v2.6.0) --label "git-tag-v2.6.0"
 
 # Check chain status
 wardex provenance status
@@ -362,7 +494,7 @@ All Ed25519 keys are stored in `~/.crypto/` with subdirectories by purpose:
 
 ### Provenance Verification
 
-For recent releases (v2.4.0+), use the embedded Gleipnir engine:
+For the current v2.6.0 line, use the embedded Gleipnir engine:
 
 ```bash
 # Verify a release chain seal
@@ -372,7 +504,7 @@ wardex provenance verify <chain-hash>
 wardex provenance status
 ```
 
-For earlier releases (v2.2.2), the public key below verifies the provenance manifest:
+For legacy releases (v2.2.2 and earlier), the public key below verifies the provenance manifest:
 
 > **Signing public key (v2.2.2):**
 > ```
@@ -410,29 +542,18 @@ wardex config seal --keyring ~/.crypto/trust/root.key --input config.yaml --out 
 wardex evaluate --config config.wexstate --evidence vulns.yaml --strict
 ```
 
-### PKI Mode
-
-For environments that require certificate-based identity:
-
-```bash
-wardex pki init --org "Your Corp" --validity 3650d
-wardex pki issue --name ci-agent --out ci-agent.wex
-wardex config seal --keyring ci-agent.wex --input config.yaml --out config.wexstate
-```
-
 ---
 
-## Environment & Syslog
+## Environment
 
 | Variable | Default | Description |
 |---|---|---|
-| `WARDEX_ACCEPT_SECRET` | — | HMAC-SHA256 key for signing acceptances and Art14 artefacts (min 32 chars) |
-| `WARDEX_ACTOR` | `cli` | Identity string recorded in audit entries |
-| `WARDEX_SYSLOG_ENDPOINT` | — | `tcp://syslog.example.com:514` — forward audit events to central syslog |
-| `WARDEX_SYSLOG_PROTO` | `tcp` | Syslog transport: `tcp`, `udp`, or `tls` |
-| `WARDEX_SYSLOG_CERT` | — | TLS client cert path for `tls` proto |
-| `WARDEX_SYSLOG_KEY` | — | TLS client key path for `tls` proto |
-| `WARDEX_SYSLOG_CA` | — | Custom CA cert path for `tls` proto |
+| `WARDEX_ACCEPT_SECRET` | — | HMAC-SHA256 secret for acceptance and Art14 signatures (minimum 32 characters) |
+| `WARDEX_ACTOR` | `USER` | Identity recorded in audit entries; `GITHUB_ACTOR` takes precedence when set |
+| `WARDEX_KEY_PASSPHRASE` | — | Passphrase for `WARDEX-KEY-V1` envelopes |
+| `WARDEX_TRUST_STORE` | `./wardex-trust.yaml` | Trust-store reference |
+| `WARDEX_RELEASE_VERSION` | — | Release-seal version; can also be supplied with `--release-version` |
+| `WARDEX_POLICY_REF` | — | Policy reference required with `WARDEX_RELEASE_VERSION` |
 
 ---
 
@@ -465,6 +586,7 @@ gate := releasegate.Gate{
         {Type: "waf", Effectiveness: 0.35},
     },
     RiskAppetite: 0.20,
+    Mode:         "any",
 }
 
 report := gate.Evaluate([]model.Vulnerability{
@@ -478,6 +600,8 @@ fmt.Println(report.OverallDecision) // ALLOW | WARN | BLOCK
 
 ## Documentation
 
+- [Visual identity and branding](doc/architecture/BRANDING.md)
+- [Terminal UI](doc/architecture/TERMINAL_UI.md)
 - [Architecture and internals](doc/architecture/TECHNICAL_VIEW.md)
 - [Business context and the binary gate problem](doc/architecture/BUSINESS_VIEW.md)
 - [Playbook — use cases with full commands](doc/operations/WARDEX_PLAYBOOK.md)
@@ -487,6 +611,8 @@ fmt.Println(report.OverallDecision) // ALLOW | WARN | BLOCK
 - [Exit codes](doc/operations/EXIT_CODES.md)
 - [Dev environment (docker-compose)](docker-compose.yml)
 - [CHANGELOG](CHANGELOG.md)
+- [v2.6.1 release notes](doc/releases/v2.6.1-notes.md)
+- [v2.6.0 release notes](doc/releases/v2.6.0-notes.md)
 - [Contributing](CONTRIBUTING.md)
 
 ---
@@ -498,3 +624,5 @@ Dual-licensed:
 **AGPL-3.0 (free):** use in internal CI/CD pipelines or in open-source projects that make their source available.
 
 **Commercial licence (paid):** embedding in proprietary products, SaaS platforms, or distribution without opening source. See the [Commercial Terms](doc/governance/COMMERCIAL_LICENSE.md) or contact **andre_ataide@proton.me**.
+
+**Attributions / Provenance:** some features follow design patterns from the Nym ecosystem (Apache-2.0), as a reference and with no code copied. See [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md).

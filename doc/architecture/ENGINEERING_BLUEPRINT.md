@@ -29,7 +29,7 @@
 
 | Modo | Descrição | Output |
 |---|---|---|
-| **Compliance Gap Analysis** | Cruza o que as equipas declararam contra o que está operacionalmente confirmado, mapeando ambos contra um catálogo normativo (ISO 27001, SOC 2, NIS 2, DORA, NIST CSF 2.0) | `GapReport` com cobertura, gaps e roadmap |
+| **Compliance Gap Analysis** | Cruza o que as equipas declararam contra o que está operacionalmente confirmado, mapeando ambos contra um catálogo normativo (ISO 27001, EU AI Act, CRA, DORA, NIS 2, RGPD, NIST CSF 2.0) | `GapReport` com cobertura, gaps e roadmap |
 | **Risk-Based Release Gate** | Avalia cada vulnerabilidade no contexto do asset (criticidade, exposição efectiva, controlos compensatórios), produzindo uma decisão assinada e datada | `GateReport` com ALLOW/WARN/BLOCK |
 
 **Princípio Fundamental**: O Wardex é *stateless* por design — cada execução é independente, sem base de dados, sem estado persistente entre corridas (excepto o snapshot delta e o log de auditoria append-only).
@@ -40,14 +40,14 @@
 
 | Camada | Tecnologia | Justificação |
 |---|---|---|
-| **Linguagem** | Go 1.26 | stdlib-focused, CGO desactivado, binário estático único |
+| **Linguagem** | Go 1.27 | stdlib-focused, CGO desactivado, binário estático único |
 | **CLI Framework** | Cobra + pflag | Padrão Go para CLIs com subcomandos |
 | **Serialização** | yaml.v3 | Formato nativo para configs e evidência GRC |
 | **Hashing** | BLAKE3 (lukechampine.com/blake3) | 10-15x mais rápido que SHA-256, 256-bit security |
 | **Criptografia** | Ed25519 (stdlib crypto/ed25519) | Trust store, keypairs Admin/CISO/Analyst |
 | **Assinatura** | HMAC-SHA256 (stdlib crypto/hmac) | Acceptances, Art14 artefacts, EPSS enrichment |
 | **Embebimento** | Go embed | Catálogos de frameworks YAML compilados no binário |
-| **Container** | Docker multi-stage | golang:1.26-alpine → distroless/static:nonroot |
+| **Container** | Docker multi-stage | golang:1.27-alpine → distroless/static:nonroot |
 | **Orquestração** | Helm v0.1.0 | Kubernetes Job, CronJob, PVC, ConfigMap |
 | **CI/CD** | GitHub Actions | ci.yml (test+lint+security), release.yml (GoReleaser) |
 | **Release** | GoReleaser | linux/darwin/windows × amd64/arm64, Cosign, CycloneDX SBOM |
@@ -123,7 +123,7 @@ lukechampine.com/blake3
 | Package | Ficheiro-chave | Responsabilidade |
 |---|---|---|
 | `ingestion` | `ingestion.go` | Load YAML/JSON/CSV, validação de schema, `LoadMany()` com deduplicação |
-| `catalog` | `catalog.go` | Catálogos embedded (ISO/SOC2/NIS2/DORA/NIST), parsing com validação estrita |
+| `catalog` | `catalog.go` | Catálogos embedded (ISO 27001, EU AI Act, CRA, DORA, NIS2, RGPD, NIST CSF), parsing com validação estrita |
 | `correlator` | `correlator.go` | Mapeamento controlos↔framework: alta confiança (intersecção domínios) + baixa (`strings.Contains`) |
 | `analyzer` | `analyzer.go` | `Analyze()` → Finding, `ComputeLayerDelta()` → paper/shadow, `AssessAssets()` → per-asset |
 | `scorer` | `scorer.go` | `Score()` → FinalScore, `Summarize()` → ExecutiveSummary, `Roadmap()` → priorização |
@@ -479,7 +479,7 @@ notifications:
 
 ```dockerfile
 # Builder
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27-alpine AS builder
 # CGO disabled, static binary
 
 # Runtime
@@ -707,4 +707,4 @@ state_store:
 
 ---
 
-*Blueprint gerado automaticamente a partir da análise do codebase Wardex v2.2.1.*
+*Blueprint actualizado para a linha actual Wardex v2.6.0.*

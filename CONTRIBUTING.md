@@ -16,6 +16,15 @@ Wardex operates under a dual-licensing model (AGPL-3.0 and Commercial). To prote
 
 When you open your first Pull Request, the `@cla-assistant` bot will comment with a link to sign the [CLA](doc/governance/CLA.md). You only need to sign this once. PRs cannot be merged until the author has signed the CLA.
 
+### Third-Party-Based Contributions
+
+Per the CLA (`doc/governance/CLA.md §4(b)`), any contribution that **includes or is based on work created by a third party** must:
+
+1. Disclose this in the Pull Request body, identifying the third party and the applicable licence; and
+2. Add (or update) the corresponding entry in [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md), including the upstream reference and licence.
+
+Design patterns, algorithms, and protocols do not require permission to re-implement, but honest provenance is mandatory — this is part of the Guardian Audit Trail culture.
+
 ### Reporting Bugs
 
 - Search existing issues before opening a new one.
@@ -32,7 +41,7 @@ Wardex strictly uses a **Simplified Gitflow** model (`main` + `dev` branches) to
    - Always pristine, deployable, and cryptographically sound.
    - Contains only tagged production releases (e.g., `v1.7.0`).
    - Direct commits are **prohibited**. All code arrives via Pull Requests from `dev`.
-   - Used as the ultimate source of truth for SOC2/ISO 27001 auditors.
+   - Used as the ultimate source of truth for an auditor of any supported framework.
 
 2. **`dev` (Integration / Pre-Release)**
    - The primary working branch.
@@ -68,6 +77,31 @@ Wardex strictly uses a **Simplified Gitflow** model (`main` + `dev` branches) to
 | `ci:`      | CI/CD changes                                |
 
 Example: `feat: add support for YAML config replay`
+
+### Attribution Trailers
+
+A `Co-authored-by:` trailer is attribution. It records who contributed to the
+work. It is not a review, a sign-off or an authorisation, and it does not make
+the party named responsible for the commit.
+
+Adding a trailer names a party to work they may never have seen. Do not add one
+for another person or organisation without their agreement. A tool that adds
+such a trailer by default has been authorised by nobody.
+
+A trailer naming an AI assistant is attribution in the same sense as any other
+trailer. This repository neither requires one nor infers consent from one.
+
+CI enforces this on new work. `tools/check-attribution` fails the build when a
+pull request adds a `Co-authored-by` trailer naming a coding assistant, and it
+reads only the range the pull request proposes to merge, so it says nothing
+about history that predates the check. Treat a failure as a prompt to look, not
+as proof that nothing is wrong: the deny list is matched against free text and
+does not resist a deliberate change.
+
+**History is not rewritten to remove a trailer.** Rewriting is reserved for
+correcting content — credentials, personal data, malicious code. Where a
+trailer was added without the agreement of the party named, remove it going
+forward and record that in the pull request rather than rewriting silently.
 
 ## Testing Requirements
 

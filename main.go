@@ -5,7 +5,9 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
+	"strings"
 
 	"github.com/had-nu/wardex/v2/cmd/aggregate"
 	art14cmd "github.com/had-nu/wardex/v2/cmd/art14"
@@ -18,6 +20,7 @@ import (
 	"github.com/had-nu/wardex/v2/cmd/contract"
 	"github.com/had-nu/wardex/v2/cmd/convert"
 	"github.com/had-nu/wardex/v2/cmd/evaluate"
+	gatecmd "github.com/had-nu/wardex/v2/cmd/gate"
 	hmaccmd "github.com/had-nu/wardex/v2/cmd/hmac"
 	"github.com/had-nu/wardex/v2/cmd/keygen"
 	"github.com/had-nu/wardex/v2/cmd/policy"
@@ -26,15 +29,18 @@ import (
 	"github.com/had-nu/wardex/v2/cmd/state"
 	trustcmd "github.com/had-nu/wardex/v2/cmd/trust"
 	"github.com/had-nu/wardex/v2/pkg/accept/cli"
+	"github.com/had-nu/wardex/v2/pkg/catalog"
 	enrichCli "github.com/had-nu/wardex/v2/pkg/enrich/cli"
 	"github.com/had-nu/wardex/v2/pkg/orchestrator"
+	"github.com/had-nu/wardex/v2/pkg/report"
 	"github.com/had-nu/wardex/v2/pkg/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
 
 var (
-	Version       = "2.5.0"
+	Version       = "2.6.1"
+	exitFunc      = os.Exit
 	configPath    string
 	outputFormat  string
 	outFile       string
@@ -136,9 +142,14 @@ func groupedHelpFunc(cmd *cobra.Command, args []string) {
 func init() {
 	defaultHelpFunc = rootCmd.HelpFunc()
 	rootCmd.SetHelpFunc(groupedHelpFunc)
+	rootCmd.PersistentPreRun = func(cmd *cobra.Command, _ []string) {
+		if shouldPrintCommandBanner(cmd) {
+			_ = ui.PrintBannerTo(cmd.ErrOrStderr(), Version)
+		}
+	}
 
 	rootCmd.PersistentFlags().StringVar(&configPath, "config", "./wardex-config.yaml", "Path to wardex-config.yaml")
-	rootCmd.Flags().StringVarP(&outputFormat, "output", "o", "markdown", "Output format: markdown|json|csv")
+	rootCmd.Flags().StringVarP(&outputFormat, "output", "o", "markdown", "Output format: "+report.FormatList())
 	rootCmd.Flags().StringVar(&outFile, "out-file", "stdout", "Output file destination")
 	rootCmd.Flags().StringVar(&gateFile, "gate", "", "Vulnerabilities file for release gate")
 	rootCmd.Flags().StringVar(&gateMode, "gate-mode", "any", "Gate mode: any|aggregate")
@@ -149,7 +160,8 @@ func init() {
 	rootCmd.Flags().BoolVar(&verbose, "verbose", false, "Verbose output")
 	rootCmd.Flags().IntVar(&roadmapLimit, "roadmap-limit", 10, "Max roadmap items in report (0 for unlimited)")
 	rootCmd.Flags().StringVar(&profileName, "profile", "", "RBAC threshold override (Warning: Identity is cryptographically trusted only in CI environments via WARDEX_ACTOR)")
-	rootCmd.Flags().StringVar(&frameworkName, "framework", "iso27001", "Compliance framework: iso27001|soc2|nis2|dora|nist_csf|eu_ai_act")
+	rootCmd.Flags().StringVar(&frameworkName, "framework", "iso27001", frameworkHelp())
+
 	rootCmd.Flags().StringVar(&epssEnrich, "epss-enrichment", "", "Path to a cryptographically signed EPSS enrichment file")
 
 	convertCmd.AddCommand(convert.GrypeCmd, convert.SbomCmd, convert.KevCmd)
@@ -166,6 +178,7 @@ func init() {
 	enrichCli.AddCommands(rootCmd, &configPath)
 	rootCmd.AddCommand(art14cmd.Art14Cmd)
 	rootCmd.AddCommand(audit.AuditCmd)
+	rootCmd.AddCommand(gatecmd.GateCmd)
 	rootCmd.AddCommand(state.StateCmd)
 	rootCmd.AddCommand(authcmd.AuthCmd)
 	rootCmd.AddCommand(contract.ContractCmd)
@@ -175,15 +188,98 @@ func init() {
 	rootCmd.AddCommand(provenancecmd.ProvenanceCmd)
 }
 
+// frameworkHelp describes the --framework flag from the catalogue registry.
+//
+// The help text used to name the frameworks in a literal, and went stale the
+// moment one was added: it omitted gdpr and cra while both were registered and
+// both worked. A flag help string that lists what is not supported is worse than
+// one that does not list at all.
+func frameworkHelp() string {
+	return "Compliance framework: " + strings.Join(catalog.Keys(), "|")
+}
+
+func commandFlagValue(cmd *cobra.Command, name string) string {
+	if cmd == nil {
+		return ""
+	}
+	if flag := cmd.Flags().Lookup(name); flag != nil {
+		return flag.Value.String()
+	}
+	if flag := cmd.InheritedFlags().Lookup(name); flag != nil {
+		return flag.Value.String()
+	}
+	return ""
+}
+
+// machineCommandPath reports whether a command path is machine-oriented and
+// must stay free of the banner, progress and dashboards.
+//
+// Paths are matched on a segment boundary rather than by exact equality. Cobra
+// reports the full path including any subcommand, so `wardex completion bash`
+// never equals `wardex completion`. Exact matching therefore let the banner
+// through on `wardex completion <shell>` and `wardex help <command>`, both of
+// which the terminal UI specification lists as machine-oriented.
+func machineCommandPath(path string) bool {
+	path = strings.TrimSpace(path)
+	for _, machine := range machineCommandPrefixes {
+		if path == machine || strings.HasPrefix(path, machine+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// machineCommandPrefixes lists the machine-oriented command paths. Each entry
+// also matches its subcommands.
+var machineCommandPrefixes = []string{
+	"wardex completion",
+	"wardex help",
+	"wardex audit export",
+	"wardex audit verify-link",
+	"wardex config hash",
+	"wardex provenance attest",
+}
+
+// machineOutputValue reports whether a flag value selects a format whose
+// stdout must stay free of human decoration. It delegates to ui.IsMachineFormat
+// so the banner and the progress reporter cannot disagree about a format.
+func machineOutputValue(value string) bool {
+	return ui.IsMachineFormat(value)
+}
+
+func shouldPrintCommandBanner(cmd *cobra.Command) bool {
+	if cmd == nil || machineCommandPath(cmd.CommandPath()) {
+		return false
+	}
+	for _, name := range []string{"output", "format", "output-format", "report-format"} {
+		if machineOutputValue(commandFlagValue(cmd, name)) {
+			return false
+		}
+	}
+	if destination := strings.ToLower(strings.TrimSpace(commandFlagValue(cmd, "out-file"))); destination != "" && destination != "stdout" {
+		return false
+	}
+	// A banner is a human-session decoration. It must not appear when either
+	// stream is a pipe/file, even if the other stream is a terminal.
+	return ui.IsTerminal(cmd.OutOrStdout()) && ui.IsTerminal(cmd.ErrOrStderr())
+}
+
 func main() {
-	ui.PrintBanner(Version)
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		exitFunc(1)
 	}
 }
 
 func runWardex(cmd *cobra.Command, args []string) {
+	outputFormat = strings.ToLower(strings.TrimSpace(outputFormat))
+	if !report.IsSupportedFormat(outputFormat) {
+		fmt.Fprintf(cmd.ErrOrStderr(), "Error: unsupported output format %q (use %s)\n", outputFormat, report.FormatList())
+		exitFunc(1)
+		return
+	}
+	stderr := cmd.ErrOrStderr()
+	output := cmd.OutOrStdout()
 	opts := orchestrator.EvaluationOptions{
 		ConfigPath:    configPath,
 		ProfileName:   profileName,
@@ -200,14 +296,30 @@ func runWardex(cmd *cobra.Command, args []string) {
 		RoadmapLimit:  roadmapLimit,
 		EPSSEnrich:    epssEnrich,
 		Logger:        ui.Default().Logger,
-		Stderr:        os.Stderr,
+		Stderr:        stderr,
+		Stdout:        output,
 	}
+	progress := ui.NewTerminalProgress(io.Discard)
+	if (outFile == "" || outFile == "stdout") && !ui.IsMachineFormat(outputFormat) {
+		progress = ui.NewTerminalProgressForOutput(stderr, output)
+	}
+	progress.Begin(buildEvaluationSession(opts))
+	opts.Progress = progress
 
 	pipeline := orchestrator.NewEvaluationPipeline(opts)
 	result, err := pipeline.Run(cmd.Context(), opts)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		dashboard := buildEvaluationErrorDashboard(opts, err.Error())
+		if progress.Enabled() {
+			_ = ui.RenderResults(stderr, dashboard)
+		}
+		exitFunc(1)
+		return
 	}
-	os.Exit(result.ExitCode)
+	dashboard := buildEvaluationDashboard(opts, result)
+	if progress.Enabled() {
+		_ = ui.RenderResults(stderr, dashboard)
+	}
+	exitFunc(result.ExitCode)
 }

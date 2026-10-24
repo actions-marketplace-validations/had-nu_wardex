@@ -47,7 +47,7 @@ make build
 gh release upload v2.1.2 ./bin/wardex
 
 # Upload the banner
-gh release upload v2.1.2 doc/banner.png
+gh release upload v2.1.2 doc/assets/banner.png
 ```
 
 ---
@@ -61,7 +61,7 @@ gh release edit v2.1.1 \
   --notes "Updated release notes"
 
 # Upload additional assets
-gh release upload v2.1.1 doc/banner.png
+gh release upload v2.1.1 doc/assets/banner.png
 ```
 
 ---
@@ -87,6 +87,7 @@ git push origin --delete v2.1.0
 - [ ] Helm chart `Chart.yaml` `appVersion` matches the tag
 - [ ] `make build` compiles without errors
 - [ ] Changelog / release notes are written
+- [ ] `ACKNOWLEDGMENTS.md` updated when the release includes third-party-derived work (per `CLA.md §4(b)`)
 
 ---
 

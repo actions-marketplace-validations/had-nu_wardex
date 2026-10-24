@@ -4,6 +4,230 @@ All notable changes to this project will be documented in this file.
 
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [2.6.1] — 2026-10-18
+
+> This release is a patch in name. It carries the terminal UI work merged after
+> `v2.6.0`, which adds dashboard output where several commands previously printed
+> none. Under strict Semantic Versioning that is additive and would be `2.7.0`.
+> It is released as `2.6.1` because no command, flag or output field changed
+> shape — the difference is presentation — and because downstream automation
+> pins this series. If you depend on the exact output of a command, read
+> "Changed — Terminal UI" below before upgrading.
+
+### Changed — Terminal UI
+
+- Added capability-aware terminal rendering with truecolor/ANSI/plain fallbacks,
+  `NO_COLOR`, `TERM=dumb`, CI detection, Unicode/ASCII layouts, and width
+  adaptation.
+- Added an interactive evaluation dashboard with session metadata, live pipeline
+  phases, compliance-gap cards, and an executive summary.
+- Added the equivalent release-gate dashboard to `wardex evaluate`, the
+  assessment dashboard to `wardex assess`, an aggregation dashboard to
+  `wardex aggregate`, lifecycle cards for `wardex art14`, a generation summary
+  for `wardex simulate`, and friendly terminal summaries for key/config/trust,
+  provenance, chain, HMAC, audit verification, enrichment, conversion, asset
+  inventory, authentication, contract, policy, state, gate, and acceptance
+  operations.
+- Kept JSON, CSV, pipes, files, and CI output free of banners and ANSI escapes.
+- Sensitive dashboard fields are redacted by default.
+- Result detection for the `auth`, `contract`, `policy`, `state`, `gate` and
+  `accept` paths now preserves legacy stdout when stdout is redirected; command
+  exit behavior remains unchanged.
+- Hardened the shared UI primitives: `Table` and the text logger now consume
+  the detected profile, support `NO_COLOR`/`TERM=dumb`/expanded CI detection,
+  and sanitize terminal control sequences and display values.
+- Added writer-injectable structured report output and CSV escaping; redirected
+  `art14 show` now preserves JSON on stdout without decorating the machine
+  output, while an interactive TTY retains the detail dashboard.
+- Added final outcome dashboards for early gate failures, a non-interactive
+  guard for Article 14 prompts, and explicit output-format validation.
+- Standardized CLI-generated tool attestations on deterministic CBOR.
+- Made progress and result dashboards conditional on both TTY outputs and
+  human-oriented formats; `config hash` and machine-oriented help/export paths
+  now remain free of session decoration.
+- Made provenance noop/dry-run results explicit instead of reporting zero-value
+  health or an anchored block, and corrected Article 14 intermediate/final
+  deadline and integrity-failure outcomes.
+- Hardened audit CSV JSON decoding, report CSV flush/error propagation, format
+  normalization, and injectable audit-link warning output.
+- Added deterministic ASCII golden tests for the terminal renderer, dashboard,
+  progress, and narrow layouts, plus terminal-profile and pipe-format matrix
+  coverage.
+
+### Changed — Brand and documentation
+
+- Replaced the legacy radar-style lockup with the Wardex shield symbol, a
+  square transparent mark derived from the approved visual reference.
+- Kept `WARDEX` and the product descriptor as README text rather than baking
+  lettering into the image.
+- Added light/dark shield variants, refreshed the Open Graph image and release
+  banner, and documented the system in `doc/architecture/BRANDING.md`.
+
+### Fixed
+
+- Report titles now name the framework the run actually evaluated. Every report
+  was titled "ISO 27001:2022" regardless of `--framework`, because the gap
+  report carried no framework field. `ExecutiveSummary` now records the
+  framework key and its catalogue title, and the Markdown and HTML generators
+  derive the heading from it. A run with no recorded framework produces an
+  untitled heading and says so in the metadata line, rather than naming a
+  framework it did not use.
+- Made the accepted report formats a single source of truth in `pkg/report`.
+  Flag help, CLI validation and the format list were duplicated across five
+  sites and could disagree. `html` is now selectable from the CLI, matching the
+  generator and its existing tests, which previously had no CLI path at all.
+- Fixed a silent failure in the gate output path. The structured-output switch
+  had no default arm, so a format that passed validation but had no
+  implementation would emit an empty file. It now fails with a diagnostic.
+- Unified the banner and progress format classifiers. `main.go` carried a
+  private format list alongside `ui.IsMachineFormat`, so `html` suppressed
+  progress but still printed a banner. Both now delegate to one policy.
+- Corrected a misleading test comment in `cmd/provenance` that claimed the
+  `--input` flag bypasses path validation. It does not; the test writes under
+  the working directory because the path guard confines reads to the workspace.
+- Replaced English error messages in the framework catalogue loader, which were
+  emitted in Portuguese and hard-coded the supported list.
+- Bounded the remote trust store read. `pkg/trust` fetched through
+  `http.DefaultClient` with no timeout, and the caller context originates from
+  `rootCmd.Execute()`, which supplies a context with no deadline. An
+  unresponsive trust store endpoint could therefore stall `evaluate` and
+  `seal` indefinitely. The read now applies a 10s deadline inside
+  `fetchRemote`, backed by a dedicated client with a transport-level ceiling.
+  The 1MB response cap is unchanged.
+- Made release builds reproducible. Release builds now pass `-trimpath` and
+  `-buildvcs=true`, and clear the build ID via `-ldflags="-buildid="`; the
+  Dockerfile and the Makefile target clear the build ID too. Two builds of the
+  same tree from different paths now produce identical SHA-256 digests, where
+  the previous flags produced different digests.
+- Added `tools/verify-reproducible` and a CI job so the property is enforced
+  rather than observed once. The tool reads its build settings from
+  `.goreleaser.yaml` instead of repeating them, builds the revision in separate
+  git worktrees, and fails when the digests diverge. Removing `-trimpath` from
+  the release config makes the check fail, which is how it was validated.
+- Made report output deterministic. Two executions of `wardex assess` over
+  identical evidence produced different reports, because four sites built
+  slices by ranging over a map and Go randomises map iteration. Affected the
+  layer delta lists, per-asset missing controls and the domain summary order.
+  This sat directly on the obligation to evaluate whether the measures work: a
+  reviewer comparing two runs would have seen a difference that was ordering
+  alone.
+- Suppressed the banner on `wardex completion <shell>`. The machine command
+  classifier compared whole command paths for equality, and cobra reports the
+  path including any subcommand, so `wardex completion bash` never matched the
+  `wardex completion` case. Paths now match on a segment boundary.
+- Added GitHub artifact attestations to the release pipeline. The SLSA
+  provenance deferred by the v2.0.1 hardening spec named
+  `slsa-github-generator`, which its own maintainers now mark as no longer
+  actively maintained in favour of the built-in mechanism.
+- Pinned `govulncheck` by revision instead of tag so the scanner cannot change
+  between two runs of the same commit.
+- Added `doc/regulatory-context.md`: the article-level traceability matrix for
+  the NIS2 obligations the tool touches, together with the limits of what that
+  mapping claims. It states explicitly that pinning a digest gives
+  reproducibility and not integrity, and that integrity against the audited
+  operator requires external custody.
+
+### Tests
+
+- Added exhaustive coverage for the terminal status vocabulary. The renderer
+  accepted roughly forty-seven status strings, all of which resolved through
+  one untested switch; a table test now pins every string to its semantic
+  colour, including the two spellings of the initialised state and the
+  deliberately neutral skipped states.
+- Rewrote the exit code contract tests to derive the declared constants from
+  the source instead of hand-copied lists. The previous invariants covered six
+  of ten codes and their expected count was pinned to six, so moving
+  `IntegrityFailure` onto a POSIX-reserved code passed the entire suite.
+  Invariants now run over every declared constant and fail when a constant is
+  added without a contract entry.
+- Added regression tests for the report framework title across every supported
+  framework, asserting that a non-ISO run never claims ISO 27001.
+- Added tests that the banner classifier and the format policy agree, and that
+  the advertised format list stays truthful.
+
+### Removed
+
+- **SOC 2.** Wardex is built for the European market and SOC 2 is an AICPA
+  framework with no standing in EU law. Carrying it implied a scope the tool does
+  not serve, and a catalogue is the part of this product a regulator reads.
+  Removing it touches the registry, the embedded catalogue, the policy files,
+  the Helm ConfigMap, the Action metadata and six documents.
+  This is a breaking change for anyone invoking `--framework soc2`; the flag now
+  reports it as unsupported and names the frameworks that remain.
+
+### Policy
+
+- Added `tools/check-attribution` and a CI job that fails a pull request which
+  adds a `Co-authored-by` trailer naming a coding assistant. The check reads
+  only the range the pull request proposes to merge, so it makes no claim about
+  history that predates it. CONTRIBUTING.md now states that a trailer is
+  attribution and not authorisation, that history is not rewritten to remove
+  one, and that rewriting is reserved for correcting content.
+  The check is not a security control: the deny list is matched against free
+  text and does not resist a deliberate change. It catches the default of a
+  tool that adds the trailer on an author's behalf, which is the failure it
+  exists for.
+
+## [2.6.0] — 2026-09-15
+
+> **Attribution:** the hardening design patterns in this release draw on the Nym
+> ecosystem (Apache-2.0), used as a design reference with no copied code. See
+> [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md).
+
+### Added — Gate Trust Chain, Key Envelopes, Classes & Kill-Switch
+
+**Phase 0 — Foundations**
+- **Unified CPL chain format**: single audit-entry format across all chain
+  operations, replacing the previous format split (`pkg/accept/store`).
+- **Streaming chain verify**: `wardex audit verify-chain` verifies bounded
+  pages of entries (`--start-after`, `--limit`) so large chains can be checked
+  without loading everything into memory (`pkg/accept/verify`).
+- **Schema migrations**: chain formats can evolve with explicit codified
+  migrations instead of silent format switches.
+
+**Phase 1 — Release Gate**
+- **Release-seal ancestry (L4)**: `wardex gate check-version` validates that a
+  sealed (`.wexstate`) config chains to an approved ancestor; release-seal
+  mode is refused unless the ancestry check passes.
+- **Cursor-paginated SIEM export (L5)**: `wardex audit export --limit N
+  --cursor <hash>` streams audit entries in bounded pages for SIEM ingestion;
+  the returned `x-wardex-next-cursor` resumes exactly after the chained entry
+  (`cmd/audit/export.go`).
+
+**Phase 2 — Key Envelopes & Gate Classes**
+- **Encrypted key envelopes (L6)**: `wardex keygen --encrypt` emits
+  `WARDEX-KEY-V1` envelopes (Argon2id + AES-256-GCM, HMAC-verified before
+  decrypt) with `--passphrase` / `WARDEX_KEY_PASSPHRASE`;
+  `wardex trust --keyring` loads them transparently. Legacy plaintext
+  keyrings remain supported.
+- **Risk-class gate exams (L3)**: `--gate-class pr|deploy|nightly`
+  profiles with per-gap severities `block|advisory|off`; class gaps are
+  reported in the gate decision and audit entries. The GitHub Action
+  `run-gate` gains a `gate-class` input.
+
+**Phase 3 — Artefact Versioning & Forced-Upgrade Kill-Switch**
+- **Article 14 artefact versioning (L2)**: notification artefacts now carry
+  `format_version` (1) and `capabilities` (bitmap: HMAC-SHA256 | canonical
+  JSON; CBOR v1 declared but not produced). Verification rejects unknown or
+  future versions with a controlled error — no silent downgrade
+  (`ErrUnsupportedFormat`). Legacy pre-2.6 artefacts still verify.
+- **Forced-upgrade tripwire (L7)**: `release_gate.forced_upgrade` config
+  (`enabled`, `deadline`, `tripwire_failures`, default N=5). When armed, a
+  missing EPSS attestation blocks the gate (`exit 10`); N consecutive failures
+  disarm the tripwire and fall back to the class policy; fresh evidence
+  re-arms it. State persists atomically (0600) in
+  `.wardex/forced_upgrade.json`; audit entries `forced_upgrade.armed` /
+  `forced_upgrade.disarmed`. Local activation via `--forced-upgrade` and
+  `--forced-upgrade-state`.
+
+**Docs & Schemas**
+- **CDDL (RFC 8610)**: new schemas `spec/cddl/art14-notification.cddl` and
+  `spec/cddl/tripwire-state.cddl` formalize the Article 14 artefact and the
+  forced-upgrade tripwire state.
+- README/README-en updated with the v2.6.0 feature set.
+
 ## [2.5.0] — 2026-08-20
 
 ### Added — Go 1.27 & Hardening
@@ -71,6 +295,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the sub-packages or `internal/cpl`/`pkg/report` directly (removed in v3.0).
 - The RBAC profile warning and gate hints are now emitted through `slog` and the
   injected logger instead of direct `os.Stderr` writes.
+
+## [2.4.0] — 2026-07-16
+
+### Added
+
+- **EU AI Act framework controls**: New `frameworks/eu_ai_act/ai_controls.yml` catalog
+  and `pkg/catalog/eu_ai_act.yaml` (31 controls covering key articles: prohibited
+  practices, high-risk classification, risk management, data governance,
+  transparency, human oversight, GPAI, post-market monitoring). `wardex evaluate
+  --framework eu_ai_act` enables EU AI Act compliance evaluation.
+- **Gleipnir-anchored chain seal**: Release artifacts (wardex binary, config, README)
+  are now sealed at block ~0 via Gleipnir-embedded anchoring. `chain-seal-v2.4.0.json`
+  contains the chain hash and per-artifact SHA-256 digests.
+- **gRPC provenance driver** (isolated): New `pkg/provenance/grpc.go` behind build tag
+  (`grpc`) to prevent protobuf init panic in non-gRPC builds.
+
+### Changed
+
+- `wardex-config.yaml`: `provenance.node_id` updated to `wardex-release-v2.4.0`.
+
+---
 
 ## [2.4.1] — 2026-07-17
 
@@ -158,7 +403,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Migration Notes
 
-See `internal/doc/CBOR_MIGRATION_v2.3.0.md` for detailed migration instructions,
+See `doc/specs/CBOR_MIGRATION_v2.3.0.md` for detailed migration instructions,
 including verifying test fixtures and updating CI pipelines.
 
 ## [2.2.2] — 2026-07-06
@@ -323,6 +568,39 @@ including verifying test fixtures and updating CI pipelines.
 
 ---
 
+## [2.1.1] — 2026-06-20
+
+### Fixed
+
+- **Module path `/v2`**: Added missing `v2` module path suffix (`github.com/had-nu/wardex/v2`) for Go proxy compatibility (`c99b5d61`).
+- **Cosign sign-blob flags**: Added `--output-signature` and `--output-certificate` to cosign sign-blob step.
+- **Docker workflow SHA pins**: Replaced placeholder test mocks with real cosign/goreleaser SHAs.
+- **GoReleaser failures**: Fixed CI release workflow to handle `/v2` module path.
+- **gosec G703**: Fixed `wrapcheck` lint issue in `pkg/accept`.
+- **Windows build**: Guarded `log/syslog` import behind `!windows` build tag.
+- **CI badges**: Removed always-failing CI badge; added NIST CSF listing badge.
+- **Doc audit**: Version bumps, dead link fixes, `dev` → `main` branch references updated.
+
+---
+
+## [2.1.0] — 2026-06-19
+
+### Added
+
+- **Docker CI workflow + hardened image**: Reproducible multi-stage Dockerfile with distroless nonroot base. CI workflow builds, tests, and signs images with cosign keyless (`docker.yml`).
+- **GitHub Action (`wardex/wardex-action`)**: Reusable composite action for CI/CD gate checks (`action.yml`). Inputs: `config-path`, `gate-log`, `kev`, `strict`, `dry-run`, `out-file`.
+- **HTML Report**: `wardex evaluate --out-file report.html` produces a self-contained HTML report with inline SVG charts (`pkg/report/html.go`).
+- **Native SBOM generator**: `cmd/gen-sbom/main.go` produces CycloneDX-compatible SBOMs from wardex vulns without external tooling. Cosign keyless signing for release artifacts.
+- **Catalog expansion**: NIS2, DORA, and NIST CSF 2.0 control catalogs (`pkg/catalog/`).
+- **GitHub Pages site**: `docs/index.html` with CRA quickstart, SEO meta, OG image.
+
+### Changed
+
+- **Playbook rewrite** (`WARDEX_PLAYBOOK.md` v2.0): structured sections, current commands, CRA/KEV/trust coverage.
+- **Docs reorganization**: v2 specs moved to `doc/specs/internal/`.
+
+---
+
 ## [2.0.1] — 2026-06-10
 
 ### Security
@@ -353,6 +631,16 @@ including verifying test fixtures and updating CI pipelines.
 - **`wardex accept active-exploit`**: Records operator awareness of active exploitation in the chained audit log for compliance trail evidence.
 - **ENISABackend (stub)**: New `enisa` forward backend writes to a local JSONL queue file. No network transmission — awaiting the ENISA Article 16 API publication.
 - **Configuration**: New `cra.art14` and `reporting.enisa_queue` blocks in `wardex-config.yaml`.
+- **Gate Decision Log (G1)**: `wardex evaluate` now records every gate decision in
+  `wardex-gate-audit.log` (configurable via `--gate-log`). Entries include config
+  hash, evidence hash, overall decision, and risk score.
+- **Evidence Provenance (G2)**: New `converted_by` field in evidence envelopes.
+  `wardex evaluate` now warns if evidence was not canonicalised via `wardex convert`.
+- **Strict Provenance Mode**: `--strict` flag now also enforces canonicalised evidence.
+- **Log Forwarding (G3)**: Integrated gate decisions with the `Forwarder` interface.
+  Supports real-time dispatch to Syslog via `reporting.gate_log.forward` config.
+- **Data Model Extensions**: `model.AuditEntry` extended with `evidence_hash` and
+  `overall_decision`; new `model.VulnerabilityEnvelope` for provenance tracking.
 
 ### Changed
 
@@ -365,25 +653,6 @@ including verifying test fixtures and updating CI pipelines.
 ### Fixed
 
 - `cmd/art14/art14.go:runVerify` now uses mockable `exitFunc` instead of `os.Exit`, enabling proper tampered-verification testing.
-
----
-
-
-### Added
-
-- **Gate Decision Log (G1)**: `wardex evaluate` now records every gate decision in
-  `wardex-gate-audit.log` (configurable via `--gate-log`). Entries include config
-  hash, evidence hash, overall decision, and risk score.
-- **Evidence Provenance (G2)**: New `converted_by` field in evidence envelopes.
-  `wardex evaluate` now warns if evidence was not canonicalised via `wardex convert`.
-- **Strict Provenance Mode**: `--strict` flag now also enforces canonicalised evidence.
-- **Log Forwarding (G3)**: Integrated gate decisions with the `Forwarder` interface.
-  Supports real-time dispatch to Syslog via `reporting.gate_log.forward` config.
-- **Data Model Extensions**: `model.AuditEntry` extended with `evidence_hash` and
-  `overall_decision`; new `model.VulnerabilityEnvelope` for provenance tracking.
-
-### Fixed
-
 - **Schema Gap**: Updated `doc/examples/wardex-config.yaml` to include the new
   `gate_log` block, ensuring compliance with `KnownFields(true)` validation tests.
 
