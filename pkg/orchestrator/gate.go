@@ -14,20 +14,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/had-nu/wardex/v2/config"
-	"github.com/had-nu/wardex/v2/pkg/accept"
-	"github.com/had-nu/wardex/v2/pkg/art14"
-	pathguard "github.com/had-nu/wardex/v2/pkg/cli"
-	"github.com/had-nu/wardex/v2/pkg/exitcodes"
-	"github.com/had-nu/wardex/v2/pkg/gate"
-	"github.com/had-nu/wardex/v2/pkg/ingestion"
-	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/releasegate"
-	"github.com/had-nu/wardex/v2/pkg/statestore"
-	"github.com/had-nu/wardex/v2/pkg/trust"
-	"github.com/had-nu/wardex/v2/pkg/ui"
-	"github.com/had-nu/wardex/v2/pkg/utils"
-	"github.com/had-nu/wardex/v2/pkg/versionregistry"
+	"github.com/had-nu/wardex/v3/config"
+	"github.com/had-nu/wardex/v3/pkg/accept"
+	"github.com/had-nu/wardex/v3/pkg/art14"
+	pathguard "github.com/had-nu/wardex/v3/pkg/cli"
+	"github.com/had-nu/wardex/v3/pkg/exitcodes"
+	"github.com/had-nu/wardex/v3/pkg/gate"
+	"github.com/had-nu/wardex/v3/pkg/ingestion"
+	"github.com/had-nu/wardex/v3/pkg/model"
+	"github.com/had-nu/wardex/v3/pkg/releasegate"
+	"github.com/had-nu/wardex/v3/pkg/statestore"
+	"github.com/had-nu/wardex/v3/pkg/trust"
+	"github.com/had-nu/wardex/v3/pkg/ui"
+	"github.com/had-nu/wardex/v3/pkg/utils"
+	"github.com/had-nu/wardex/v3/pkg/versionregistry"
 	"gopkg.in/yaml.v3"
 )
 
@@ -157,6 +157,15 @@ func RunGate(ctx context.Context, opts GateOptions) (exitCode int, runErr error)
 
 	if !cfg.ReleaseGate.Enabled {
 		fmt.Fprintf(opts.Stderr, "Warning: release_gate.enabled is false in config — gate will always ALLOW.\n")
+	}
+
+	// Article 13(8) is a manufacturer obligation, so the soft check runs only
+	// when a CRA product is declared; otherwise every gate run would warn about
+	// a support period its operator has no reason to set.
+	if cfg.CRA.Art14.ProductName != "" {
+		for _, warning := range cfg.CRA.ValidateSupportPeriod() {
+			fmt.Fprintf(opts.Stderr, "Warning: %s\n", warning)
+		}
 	}
 
 	if opts.Strict {

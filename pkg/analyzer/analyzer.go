@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/had-nu/wardex/v2/pkg/model"
-	"github.com/had-nu/wardex/v2/pkg/scorer"
+	"github.com/had-nu/wardex/v3/pkg/model"
+	"github.com/had-nu/wardex/v3/pkg/scorer"
 )
 
 // Analyzer performs compliance gap analysis against a framework catalog.
@@ -50,7 +50,7 @@ func (a *Analyzer) Analyze() ([]model.Finding, error) {
 
 		if len(maps) == 0 {
 			status = model.StatusGap
-			reasons = append(reasons, "Nenhuma correlação encontrada")
+			reasons = append(reasons, "No correlation found")
 		} else {
 			status, reasons = EvaluateCoverage(maps, a.Controls)
 

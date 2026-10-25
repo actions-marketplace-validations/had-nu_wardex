@@ -8,7 +8,7 @@ package verify
 import (
 	"time"
 
-	"github.com/had-nu/wardex/v2/pkg/model"
+	"github.com/had-nu/wardex/v3/pkg/model"
 )
 
 // Result represents the verification result of an Acceptance.
@@ -17,8 +17,8 @@ type Result struct {
 	Valid          bool
 	Expired        bool
 	Tampered       bool
-	Stale          bool // config mudou desde a aceitação
-	ReportMismatch bool // GateReport actual diverge do original
+	Stale          bool // config changed since the acceptance
+	ReportMismatch bool // GateReport differs from the original
 	ExpiresIn      time.Duration
 	Errors         []string
 }
